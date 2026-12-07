@@ -674,8 +674,13 @@ def main():
         r = W["roads"][G["main_road_idx"][rt.nearest(p)]][0]
         s = nearest_points(r, p)[0]
         return [round(s.x, 1), round(s.y, 1)]
-    spawns = {k: {"label": v["label"], "x": snap(v["lon_lat"])[0], "y": snap(v["lon_lat"])[1]}
-              for k, v in CFG["points_de_depart"].items()}
+    ex = W["extent"]
+    spawns = {}
+    for k, v in CFG["points_de_depart"].items():
+        px, py = xy(*v["lon_lat"])
+        if ex[0] <= px <= ex[2] and ex[1] <= py <= ex[3]:  # seulement les points situés dans la zone
+            sx, sy = snap(v["lon_lat"])
+            spawns[k] = {"label": v["label"], "x": sx, "y": sy}
     hero = CFG["depart_heros"]
     hp = Point(*xy(*hero["lon_lat"]))
     best = None

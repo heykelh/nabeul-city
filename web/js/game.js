@@ -20,6 +20,7 @@ if (!world) {
 const S = world.taille_tuile_m, TILESET = new Map(world.tuiles.map(t => [t.id, t]));
 $("sub").textContent = `${world.label} · ${world.stats.batiments.toLocaleString("fr")} bâtiments réels · ${world.stats.lieux.toLocaleString("fr")} lieux`;
 for (const [k, p] of Object.entries(world.points_de_depart)) {
+  if (!TILESET.has(`t_${Math.floor(p.x / S)}_${Math.floor(p.y / S)}`)) continue;  // zone pas (encore) construite
   const o = document.createElement("option"); o.value = k; o.textContent = (k === "heros" ? "★ " : "") + p.label; $("tp").append(o);
 }
 
