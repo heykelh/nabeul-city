@@ -1,0 +1,17 @@
+# données téléchargées et monde construit : régénérés par le pipeline, trop lourds pour Git
+data/
+web/world/
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+# Unreal (si le projet UE est créé dans ce dossier)
+unreal/NabeulCity/Saved/
+unreal/NabeulCity/Intermediate/
+unreal/NabeulCity/DerivedDataCache/
+unreal/NabeulCity/Binaries/
+# divers
+*.zip
+.DS_Store
+Thumbs.db

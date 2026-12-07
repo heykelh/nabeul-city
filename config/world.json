@@ -1,0 +1,93 @@
+{
+  "nom": "Nabeul City",
+  "origine_lon_lat": [
+    10.72855,
+    36.44218
+  ],
+  "origine_note": "Le point (0,0) du monde est la Municipalité de Nabeul. x = est, y = nord, en mètres.",
+  "taille_tuile_m": 500,
+  "zones": {
+    "nabeul": {
+      "bbox": [
+        10.695,
+        36.42,
+        10.765,
+        36.475
+      ],
+      "label": "Nabeul (ville)"
+    },
+    "hammamet": {
+      "bbox": [
+        10.53,
+        36.355,
+        10.645,
+        36.425
+      ],
+      "label": "Hammamet + Yasmine Hammamet"
+    },
+    "nabeul_city": {
+      "bbox": [
+        10.53,
+        36.355,
+        10.77,
+        36.48
+      ],
+      "label": "Nabeul City complète : Nabeul, Hammamet et la côte entre les deux"
+    }
+  },
+  "points_de_depart": {
+    "nabeul_oued_souhil": {
+      "lon_lat": [
+        10.72443,
+        36.44531
+      ],
+      "label": "Nabeul – Oued Souhil"
+    },
+    "nabeul_mairie": {
+      "lon_lat": [
+        10.72855,
+        36.44218
+      ],
+      "label": "Nabeul – Mairie"
+    },
+    "nabeul_medina": {
+      "lon_lat": [
+        10.7361,
+        36.4549
+      ],
+      "label": "Nabeul – Médina et souk"
+    },
+    "hammamet_medina": {
+      "lon_lat": [
+        10.6163,
+        36.3996
+      ],
+      "label": "Hammamet – Médina"
+    },
+    "yasmine_hammamet": {
+      "lon_lat": [
+        10.548,
+        36.37
+      ],
+      "label": "Yasmine Hammamet – Marina"
+    }
+  },
+  "depart_heros": {
+    "lon_lat": [
+      10.72443,
+      36.44531
+    ],
+    "label": "Oued Souhil – croisement de l'oued et de l'avenue Habib Thameur",
+    "accrochage": {
+      "cours_d_eau": [
+        "Souhil",
+        "سوحيل"
+      ],
+      "rue": [
+        "Habib Thameur",
+        "الحبيب ثامر",
+        "Habib Thamer"
+      ]
+    }
+  }
+}

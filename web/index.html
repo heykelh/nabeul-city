@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nabeul City</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Reem+Kufi:wght@600;700&family=Rubik:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: carte postale de jeu, solaire.  IDEA: une façade de Nabeul — chaux blanche, bleu, céramique.
+   PICTURE: la ville 3D plein écran.  COLOUR/TYPE: bleu #1f5ea8, chaux #f7f3ea, ocre #c8743a ; Reem Kufi + Rubik.
+   LAYOUT: scène plein cadre, cartouches aux coins, mini-carte en bas à droite. */
+:root{color-scheme:light dark;--blue:#1f5ea8;--lime:#f7f3ea;--clay:#c8743a;--ink:light-dark(#14233a,#eef2f8);--card:light-dark(rgba(247,243,234,.94),rgba(16,28,46,.92))}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:#9fc9e8;color:var(--ink);font:16px/1.5 Rubik,system-ui,sans-serif}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+#stage{position:fixed;inset:0}#stage canvas{display:block;width:100%;height:100%;touch-action:none}
+.card{position:fixed;background:var(--card);border:2px solid var(--blue);border-radius:14px;padding:10px 14px;box-shadow:0 6px 20px rgba(10,30,60,.25)}
+#title{top:14px;left:14px;max-width:min(360px,calc(100vw - 28px))}
+#title h1{font:700 26px/1.05 "Reem Kufi",Rubik,sans-serif;margin:0;color:var(--blue)}
+#title p{margin:4px 0 6px;font-size:13px;opacity:.85}
+#title select{font:500 14px Rubik;padding:6px 8px;border:1.5px solid var(--blue);border-radius:8px;background:var(--lime);color:#14233a;width:100%;min-height:36px}
+#near{top:14px;left:50%;transform:translateX(-50%);font-weight:500;font-size:15px;white-space:nowrap;max-width:calc(100vw - 420px);overflow:hidden;text-overflow:ellipsis;display:none}
+#near b{color:var(--clay)}
+#keys{left:14px;bottom:14px;font-size:13px}
+#keys kbd{display:inline-block;min-width:22px;padding:1px 6px;margin:1px;border:1.5px solid var(--blue);border-radius:6px;background:var(--lime);color:#14233a;font:600 12px Rubik;text-align:center}
+#mapbox{right:14px;bottom:14px;padding:6px;width:min(240px,40vw)}
+#mapbox canvas{display:block;width:100%;aspect-ratio:1;border-radius:8px}
+#mapbox small{display:block;font-size:11px;opacity:.75;margin-top:4px;text-align:center}
+#status{right:14px;top:14px;font-size:12px;max-width:300px}
+#load{position:fixed;inset:0;display:grid;place-items:center;background:linear-gradient(#bfe0f5,#f7f3ea);z-index:5;transition:opacity .6s}
+#load .box{width:min(440px,86vw);text-align:center}
+#load h2{font:700 clamp(36px,8vw,56px)/1.05 "Reem Kufi",sans-serif;color:var(--blue);margin:0 0 6px}
+#load p{color:#14233a;margin:0 0 16px}
+#bar{height:12px;border:2px solid var(--blue);border-radius:99px;overflow:hidden;background:#fff}
+#bar i{display:block;height:100%;width:0;background:repeating-linear-gradient(45deg,var(--blue) 0 10px,#2f78cc 10px 20px)}
+#pct{font-size:13px;color:#14233a;margin-top:8px}
+@media(max-width:700px){#keys{display:none}#title h1{font-size:20px}#near{top:auto;bottom:calc(min(240px,40vw) + 40px);max-width:calc(100vw - 28px)}#status{display:none}}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="load"><div class="box"><h2>Nabeul City</h2><p id="lmsg">Chargement du monde…</p><div id="bar"><i></i></div><div id="pct"></div></div></div>
+<div class="card" id="title"><h1>Nabeul City</h1><p id="sub"></p><select id="tp" aria-label="Se téléporter"></select></div>
+<div class="card" id="near"></div>
+<div class="card" id="status"></div>
+<div class="card" id="keys"><kbd>Z</kbd><kbd>Q</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>W</kbd><kbd>A</kbd> / flèches : marcher · <kbd>Maj</kbd> : courir · <kbd>V</kbd> : mode exploration (rapide)<br>Glisser : caméra · Molette : zoom · <kbd>R</kbd> : retour au départ · <kbd>M</kbd> : zoom mini-carte</div>
+<div class="card" id="mapbox"><canvas id="mini" width="480" height="480"></canvas><small id="mtxt">Mini-carte · le triangle bleu, c'est toi</small></div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module" src="js/game.js"></script>
+</body>
+</html>

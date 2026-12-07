@@ -1,0 +1,13 @@
+@echo off
+REM Nabeul City : tout dun coup. Usage : tools\run_all.bat [zone]   (zone par defaut : nabeul_city)
+cd /d "%~dp0.."
+set ZONE=%1
+if "%ZONE%"=="" set ZONE=nabeul_city
+python -m pip install -q -r requirements.txt || goto :err
+python pipeline\collect.py --zone %ZONE% || goto :err
+python pipeline\build.py --zone %ZONE% || goto :err
+python tools\serve.py
+goto :eof
+:err
+echo Une etape a echoue : copie le message ci-dessus a Claude.
+pause
