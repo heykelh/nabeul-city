@@ -29,6 +29,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#9fc9e8;color:var(--in
 #mapbox canvas{display:block;width:100%;aspect-ratio:1;border-radius:8px}
 #mapbox small{display:block;font-size:11px;opacity:.75;margin-top:4px;text-align:center}
 #status{right:14px;top:14px;font-size:12px;max-width:300px}
+#credits{left:50%;transform:translateX(-50%);bottom:6px;font-size:11px;padding:3px 10px;border-width:1px;max-width:calc(100vw - 560px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #load{position:fixed;inset:0;display:grid;place-items:center;background:linear-gradient(#bfe0f5,#f7f3ea);z-index:5;transition:opacity .6s}
 #load .box{width:min(440px,86vw);text-align:center}
 #load h2{font:700 clamp(36px,8vw,56px)/1.05 "Reem Kufi",sans-serif;color:var(--blue);margin:0 0 6px}
@@ -36,7 +37,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#9fc9e8;color:var(--in
 #bar{height:12px;border:2px solid var(--blue);border-radius:99px;overflow:hidden;background:#fff}
 #bar i{display:block;height:100%;width:0;background:repeating-linear-gradient(45deg,var(--blue) 0 10px,#2f78cc 10px 20px)}
 #pct{font-size:13px;color:#14233a;margin-top:8px}
-@media(max-width:700px){#keys{display:none}#title h1{font-size:20px}#near{top:auto;bottom:calc(min(240px,40vw) + 40px);max-width:calc(100vw - 28px)}#status{display:none}}
+@media(max-width:700px){#credits{max-width:calc(100vw - 28px);bottom:auto;top:150px}#keys{display:none}#title h1{font-size:20px}#near{top:auto;bottom:calc(min(240px,40vw) + 40px);max-width:calc(100vw - 28px)}#status{display:none}}
 </style>
 </head>
 <body>
@@ -45,9 +46,10 @@ html,body{margin:0;height:100%;overflow:hidden;background:#9fc9e8;color:var(--in
 <div class="card" id="title"><h1>Nabeul City</h1><p id="sub"></p><select id="tp" aria-label="Se téléporter"></select></div>
 <div class="card" id="near"></div>
 <div class="card" id="status"></div>
-<div class="card" id="keys"><kbd>Z</kbd><kbd>Q</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>W</kbd><kbd>A</kbd> / flèches : marcher · <kbd>Maj</kbd> : courir · <kbd>V</kbd> : mode exploration (rapide)<br>Glisser : caméra · Molette : zoom · <kbd>R</kbd> : retour au départ · <kbd>M</kbd> : zoom mini-carte</div>
+<div class="card" id="keys"><kbd>Z</kbd><kbd>Q</kbd><kbd>S</kbd><kbd>D</kbd> / flèches : marcher · <kbd>Maj</kbd> : courir · <kbd>Espace</kbd> : sauter · <kbd>F</kbd> poing · <kbd>X</kbd> pied · <kbd>E</kbd> interagir · <kbd>C</kbd> s'asseoir<br><kbd>V</kbd> exploration rapide · <kbd>R</kbd> retour au départ · <kbd>M</kbd> mini-carte · <kbd>G</kbd> qualité · <kbd>H</kbd> heure (<kbd>Maj</kbd>+<kbd>H</kbd> : le temps passe) · <kbd>P</kbd> vraie photo de la rue · souris : caméra</div>
 <div class="card" id="mapbox"><canvas id="mini" width="480" height="480"></canvas><small id="mtxt">Mini-carte · le triangle bleu, c'est toi</small></div>
 
+<script src="config.local.js"></script><!-- clés locales écrites par tools/serve.py (absentes = jeu sans satellite ni photos) -->
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 <script type="module" src="js/game.js"></script>
 </body>

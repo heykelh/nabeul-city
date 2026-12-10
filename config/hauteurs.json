@@ -1,0 +1,112 @@
+{
+  "_lisezmoi": "Nombre d'étages par quartier, pour les bâtiments dont la hauteur réelle est inconnue (99 % à Nabeul). Chaque quartier : centre [lon, lat], rayon en mètres, et poids par nombre d'étages (1 = rez-de-chaussée seul). Le premier quartier qui contient le bâtiment gagne. Hors quartier : estimation selon la surface au sol. Valeurs de départ à caler avec des vues aériennes (captures Airskycam). Les quartiers Sidi Achour, Bir Chellouf, Oued Souhil et Ennacim sont centrés sur leurs mosquées et écoles recensées par Overture ; la répartition R+1/R+2 vient d'une vue de rue de Bir Chellouf.",
+  "quartiers": [
+    {
+      "nom": "Centre moderne (av. Habib Bourguiba)",
+      "centre": [
+        10.7319,
+        36.45484
+      ],
+      "rayon_m": 450,
+      "etages": {
+        "3": 2,
+        "4": 3,
+        "5": 3,
+        "6": 2
+      }
+    },
+    {
+      "nom": "Sidi Achour",
+      "centre": [
+        10.724,
+        36.455
+      ],
+      "rayon_m": 400,
+      "etages": {
+        "2": 4,
+        "3": 4,
+        "4": 2
+      }
+    },
+    {
+      "nom": "Bir Chellouf",
+      "centre": [
+        10.7225,
+        36.452
+      ],
+      "rayon_m": 450,
+      "etages": {
+        "1": 2,
+        "2": 5,
+        "3": 3
+      }
+    },
+    {
+      "nom": "Oued Souhil",
+      "centre": [
+        10.7188,
+        36.4465
+      ],
+      "rayon_m": 500,
+      "etages": {
+        "1": 2,
+        "2": 5,
+        "3": 3
+      }
+    },
+    {
+      "nom": "Cité Ennacim",
+      "centre": [
+        10.7128,
+        36.4472
+      ],
+      "rayon_m": 450,
+      "etages": {
+        "1": 3,
+        "2": 5,
+        "3": 2
+      }
+    },
+    {
+      "nom": "Centre-ville et mairie",
+      "centre": [
+        10.7285,
+        36.4422
+      ],
+      "rayon_m": 450,
+      "etages": {
+        "1": 1,
+        "2": 4,
+        "3": 4,
+        "4": 2
+      }
+    },
+    {
+      "nom": "Médina et souk",
+      "centre": [
+        10.73637,
+        36.45647
+      ],
+      "rayon_m": 250,
+      "etages": {
+        "1": 2,
+        "2": 5,
+        "3": 3
+      }
+    },
+    {
+      "nom": "Front de mer",
+      "centre": [
+        10.74,
+        36.443
+      ],
+      "rayon_m": 700,
+      "etages": {
+        "2": 2,
+        "3": 3,
+        "4": 3,
+        "5": 2
+      }
+    }
+  ]
+}

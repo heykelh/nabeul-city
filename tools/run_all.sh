@@ -5,5 +5,8 @@ cd "$(dirname "$0")/.."
 ZONE="${1:-nabeul_city}"
 python3 -m pip install -q -r requirements.txt
 python3 pipeline/collect.py --zone "$ZONE"
+python3 tools/make_facades.py
+python3 tools/make_monuments.py
+python3 tools/make_props.py
 python3 pipeline/build.py --zone "$ZONE"
 python3 tools/serve.py

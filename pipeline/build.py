@@ -23,6 +23,7 @@ import trimesh
 from shapely import affinity
 from shapely.geometry import LineString, MultiLineString, Point, Polygon, box, shape
 from shapely.ops import nearest_points, unary_union
+import shapely.ops
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -39,6 +40,14 @@ GRID = 10.0  # pas du relief (m)
 
 def xy(lon, lat):
     return ((np.asarray(lon) - ORIGIN[0]) * 111320 * K, (np.asarray(lat) - ORIGIN[1]) * 110574)
+
+
+# lieux repérés dans les données Overture et la vidéo de l'utilisateur (repère local, mètres)
+MEDINA = tuple(float(v) for v in xy(10.73637, 36.45647))     # Grande Mosquée / souk el Balgha
+MEDINA_R = 240.0
+NEAPOLIS = tuple(float(v) for v in xy(10.71781, 36.44152))   # site archéologique de Néapolis
+NEAPOLIS_R = 75.0
+CENTRE_MODERNE = tuple(float(v) for v in xy(10.73190, 36.45484))
 
 
 def to_local(g):
@@ -60,23 +69,25 @@ ROAD_W = {"motorway": 14, "trunk": 11, "primary": 9, "secondary": 8, "tertiary":
           "cycleway": 1.8, "bridleway": 1.5, "unknown": 4}
 URBAN_ROADS = {"primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "trunk"}
 COL = {
-    "Sol": (214, 198, 166), "Routes": (78, 78, 82), "Pistes": (176, 150, 112), "Trottoirs": (196, 192, 184),
+    "Sol": (214, 198, 166), "Routes": (122, 120, 116), "Pistes": (176, 150, 112), "Trottoirs": (196, 192, 184),
     "Lit_oued_sec": (188, 160, 118), "Eau": (60, 125, 160), "Piscines": (64, 170, 214), "Plage": (238, 214, 168),
-    "Parcs": (126, 170, 96), "Terrains_sport": (96, 150, 80), "Cimetieres": (170, 168, 150), "Cultures": (168, 170, 104),
-    "Vergers": (150, 160, 96), "Foret": (92, 126, 74), "Garrigue": (160, 156, 104), "Prairie": (150, 176, 100),
+    "Parcs": (138, 158, 98), "Terrains_sport": (96, 150, 80), "Cimetieres": (170, 168, 150), "Cultures": (168, 170, 104),
+    "Vergers": (150, 160, 96), "Foret": (92, 126, 74), "Garrigue": (160, 156, 104), "Prairie": (196, 184, 146),
     "Sol_nu": (222, 204, 168), "Voie_ferree": (110, 96, 84), "Murs": (244, 241, 234), "Clotures": (150, 150, 140),
     "Portes_fenetres_bleues": (31, 94, 168), "Toits": (212, 204, 190),
+    "Corniche": (204, 156, 142), "Ruines": (186, 172, 126), "Paves_medina": (160, 154, 144),
 }
 COVER = {"forest": "Foret", "shrub": "Garrigue", "grass": "Prairie", "crop": "Cultures", "barren": "Sol_nu",
          "wetland": "Prairie", "moss": "Prairie"}
-LANDUSE = {"park": "Parcs", "garden": "Parcs", "grass": "Parcs", "village_green": "Parcs", "recreation_ground": "Parcs",
+LANDUSE = {"park": "Parcs", "garden": "Parcs", "grass": "Prairie", "village_green": "Parcs", "recreation_ground": "Parcs",
            "pitch": "Terrains_sport", "stadium": "Terrains_sport", "track": "Terrains_sport", "cemetery": "Cimetieres",
            "grave_yard": "Cimetieres", "farmland": "Cultures", "orchard": "Vergers", "vineyard": "Vergers",
            "plant_nursery": "Vergers", "meadow": "Prairie", "beach_resort": "Plage"}
 # Palette des façades relevée sur des photos de rue de Nabeul : chaux blanche dominante, crème, gris clair,
 # un peu de pastel et quelques maisons en brique non enduites (chantiers).
-WALLS = ([(246, 244, 238)] * 10 + [(238, 232, 218)] * 4 + [(226, 228, 228)] * 2 +
-         [(240, 226, 200), (232, 214, 190), (222, 232, 238)] + [(176, 98, 70)])
+# couleurs des murs observées dans les rues de Nabeul : surtout blanc, puis crème, sable, ocre et béton brut
+WALLS = ([(248, 247, 243)] * 9 + [(240, 236, 226)] * 3 + [(236, 224, 196)] * 3 + [(222, 200, 160)] * 3 +
+         [(206, 178, 132), (198, 194, 184)])
 CAT_FR = {"cafe": "Café", "coffee_shop": "Café", "restaurant": "Restaurant", "fast_food_restaurant": "Snack",
           "pizza_restaurant": "Pizzeria", "bakery": "Boulangerie", "pastry_shop": "Pâtisserie", "bank": "Banque",
           "atm": "Distributeur", "pharmacy": "Pharmacie", "mosque": "Mosquée", "hotel": "Hôtel", "resort": "Hôtel-club",
@@ -105,12 +116,22 @@ def load_world(raw, zone_bbox):
     x0, y0 = xy(zone_bbox[0], zone_bbox[1])
     x1, y1 = xy(zone_bbox[2], zone_bbox[3])
     W = {"extent": [float(x0), float(y0), float(x1), float(y1)]}
+    QUARTIERS = []
+    fq = os.path.join(ROOT, "config", "hauteurs.json")
+    if os.path.exists(fq):
+        for q in json.load(open(fq, encoding="utf-8")).get("quartiers", []):
+            QUARTIERS.append({"pt": Point(*xy(*q["centre"])), "r": q["rayon_m"],
+                              "fl": [int(k) for k in q["etages"]], "w": list(q["etages"].values())})
+        print(f"  hauteurs par quartier : {len(QUARTIERS)} quartiers (config/hauteurs.json)")
 
     # --- relief : modèle de SURFACE 30 m -> lissage fort pour ne garder que la pente du sol
-    with rasterio.open(os.path.join(raw, "relief_copernicus_30m.tif")) as src:
+    # FABDEM (terrain nu) si présent : bien moins de lissage nécessaire ; sinon Copernicus (surface, avec toits et arbres)
+    fab = os.path.join(raw, "relief_fabdem_30m.tif")
+    with rasterio.open(fab if os.path.exists(fab) else os.path.join(raw, "relief_copernicus_30m.tif")) as src:
         dem = src.read(1).astype(float)
         T = src.transform
-    dem = gaussian_filter(np.where(dem < -5, 0, dem), sigma=2.2)
+    print(f"  relief : {'FABDEM terrain nu' if os.path.exists(fab) else 'Copernicus surface (lissé)'}")
+    dem = gaussian_filter(np.where(dem < -5, 0, dem), sigma=0.9 if os.path.exists(fab) else 2.2)
     gx = np.arange(math.floor(x0 / GRID) * GRID - GRID, x1 + 2 * GRID, GRID)
     gy = np.arange(math.floor(y0 / GRID) * GRID - GRID, y1 + 2 * GRID, GRID)
     GX, GY = np.meshgrid(gx, gy)
@@ -206,8 +227,11 @@ def load_world(raw, zone_bbox):
             if h is None:
                 known = False
                 A = poly.area
+                qz = next((q for q in QUARTIERS if poly.centroid.distance(q["pt"]) < q["r"]), None)
                 if cls in ("hotel", "apartments"):
                     fl = rnd.choice([4, 5, 6])
+                elif qz and A >= 40 and cls not in ("mosque", "religious"):
+                    fl = rnd.choices(qz["fl"], qz["w"])[0]
                 elif cls in ("mosque", "religious"):
                     fl = 2
                 elif A < 40:
@@ -223,6 +247,270 @@ def load_world(raw, zone_bbox):
             W["buildings"].append({"poly": poly, "h": float(h), "known": known, "cls": cls, "src": src,
                                    "name": (p.get("names") or {}).get("primary") if p.get("names") else None})
 
+    # --- hauteurs réelles mesurées : Open Buildings 2.5D (pipeline/heights.py), pour les bâtiments sans hauteur Overture
+    fh = os.path.join(raw, "hauteurs_openbuildings.tif")
+    if os.path.exists(fh):
+        from rasterio.warp import transform as warp_tf
+        with rasterio.open(fh) as src:
+            hr = src.read(1).astype(np.float32) / 10.0
+            inv, crs = ~src.transform, src.crs
+        idx, px, py = [], [], []
+        for i, b in enumerate(W["buildings"]):
+            if b["known"]:
+                continue
+            poly = b["poly"].buffer(-1.5) if b["poly"].area > 60 else b["poly"]   # évite de lire la rue voisine
+            if poly.is_empty:
+                poly = b["poly"]
+            x0b, y0b, x1b, y1b = poly.bounds
+            st = max(2.0, math.sqrt(poly.area) / 6)
+            gx, gy = np.meshgrid(np.arange(x0b + st / 2, x1b, st), np.arange(y0b + st / 2, y1b, st))
+            pts = shapely.points(gx.ravel(), gy.ravel())
+            ok = shapely.contains(poly, pts)
+            cx, cy = gx.ravel()[ok], gy.ravel()[ok]
+            if cx.size == 0:
+                c = poly.representative_point(); cx, cy = np.array([c.x]), np.array([c.y])
+            idx.append(np.full(cx.size, i)); px.append(cx); py.append(cy)
+        if idx:
+            idx, px, py = np.concatenate(idx), np.concatenate(px), np.concatenate(py)
+            lon = ORIGIN[0] + px / (111320 * K); lat = ORIGIN[1] + py / 110574
+            ux, uy = warp_tf("EPSG:4326", crs, lon.tolist(), lat.tolist())
+            col, row = inv * (np.asarray(ux), np.asarray(uy))
+            col, row = np.floor(col).astype(int), np.floor(row).astype(int)
+            inside = (row >= 0) & (row < hr.shape[0]) & (col >= 0) & (col < hr.shape[1])
+            val = np.zeros(idx.size, np.float32)
+            val[inside] = hr[row[inside], col[inside]]
+            n_ob = 0
+            order = np.argsort(idx, kind="stable")
+            idx, val = idx[order], val[order]
+            cuts = np.flatnonzero(np.diff(idx)) + 1
+            for grp_i, grp_v in zip(np.split(idx, cuts), np.split(val, cuts)):
+                v = grp_v[grp_v > 1.0]
+                if v.size < max(1, grp_v.size // 3):
+                    continue                                         # le modèle n'y voit pas de bâtiment : on garde l'estimation
+                hm = float(np.percentile(v, 70))
+                if hm < 2.5:
+                    continue
+                fl = max(1, int(round(hm / STOREY)))
+                b = W["buildings"][int(grp_i[0])]
+                b["h"], b["h_src"] = fl * STOREY, "openbuildings"
+                n_ob += 1
+            print(f"  hauteurs mesurées Open Buildings 2.5D : {n_ob} bâtiments")
+
+    # --- mobilier urbain réel détecté par Mapillary sur ses photos de rue
+    W["street"] = []
+    fm = os.path.join(raw, "mapillary_map_features.geojson")
+    if os.path.exists(fm):
+        for f in json.load(open(fm, encoding="utf-8"))["features"]:
+            o = (f["properties"].get("objet") or "")
+            if f["geometry"]["type"] == "Point" and o:
+                x, y = xy(*f["geometry"]["coordinates"][:2])
+                W["street"].append((float(x), float(y), o))
+    print(f"  objets Mapillary : {len(W['street'])}")
+
+    # --- doublons : Microsoft, Google et OSM détectent parfois le même bâtiment. On garde le plus grand, on retire
+    # les copies (recouvrement > 30 %) et on découpe les petits chevauchements (sinon les murs se superposent et scintillent).
+    W["buildings"].sort(key=lambda b: -b["poly"].area)
+    tree = shapely.STRtree([b["poly"] for b in W["buildings"]])
+    keep, dropped = [True] * len(W["buildings"]), 0
+    for i, b in enumerate(W["buildings"]):
+        p = b["poly"]
+        for j in tree.query(p):
+            if j >= i or not keep[j]:
+                continue
+            o = W["buildings"][j]["poly"]
+            inter = p.intersection(o).area
+            if inter <= 0.01:
+                continue
+            if inter > 0.3 * p.area:
+                keep[i] = False
+                dropped += 1
+                break
+            p = p.difference(o.buffer(0.05))
+        if keep[i]:
+            p = max(getattr(p, "geoms", [p]), key=lambda g: g.area) if not p.is_empty else p
+            if p.is_empty or p.geom_type != "Polygon" or p.area < 12:
+                keep[i] = False
+            else:
+                b["poly"] = p
+    W["buildings"] = [b for b, k in zip(W["buildings"], keep) if k]
+    print(f"  doublons de bâtiments retirés : {dropped}")
+
+    # --- mosquées : Overture ne les classe pas toujours, mais leur nom les trahit (جامع, مسجد, Mosquée…)
+    MOSQ = ("جامع", "مسجد", "mosqu", "masjid", "jamaa", "jemaa")
+    mpts = []
+    for f in feats("place"):
+        g, p = f["geometry"], f["properties"]
+        txt = json.dumps(p.get("names") or {}, ensure_ascii=False).lower() + " " + json.dumps([p.get("categories"), p.get("basic_category"), p.get("taxonomy")]).lower()
+        lon_, lat_ = g["coordinates"][:2] if g["type"] == "Point" else (0, 0)
+        rough = all(abs(v * 1e4 - round(v * 1e4)) < 1e-6 for v in (lon_, lat_))   # position arrondie (ex. 10.7333, 36.45) : point au hasard, ignoré
+        grande = "الجامع الكبير" in txt
+        if g["type"] == "Point" and not rough and (grande or (any(k in txt for k in MOSQ) and not any(k in txt for k in ("ترميم", "لجنة", "dentaire", "store")))):
+            mpts.append((Point(*xy(*g["coordinates"][:2])), "الجامع الكبير" if grande else (p.get("names") or {}).get("primary")))
+    btree = shapely.STRtree([b["poly"] for b in W["buildings"]])
+    n_m = 0
+    for pt, nm in mpts:
+        near = btree.query(pt.buffer(60 if nm == "الجامع الكبير" else 30))
+        if not len(near):
+            continue
+        k = min(near, key=lambda k: W["buildings"][k]["poly"].distance(pt) - 0.002 * W["buildings"][k]["poly"].area)
+        b = W["buildings"][k]
+        if nm == "الجامع الكبير":
+            k = max(near, key=lambda k: W["buildings"][k]["poly"].area - 4 * W["buildings"][k]["poly"].distance(pt))
+            b = W["buildings"][k]
+        if b["poly"].distance(pt) < (60 if nm == "الجامع الكبير" else 30) and b["poly"].area > 60 and (b["cls"] != "mosque" or not b.get("name") or nm == "الجامع الكبير"):
+            b["cls"], b["name"] = "mosque", nm or b["name"]   # mosquée déjà connue d'Overture mais sans nom : on lui donne le sien
+            n_m += 1
+    for b in W["buildings"]:
+        if b["cls"] == "mosque" and b["h"] > 9:
+            b["h"] = 7.5  # salle de prière : un grand volume bas
+    print(f"  mosquées repérées : {sum(1 for b in W['buildings'] if b['cls'] == 'mosque')} (dont {n_m} par leur nom)")
+
+    # --- OpenStreetMap (collect.py, étape 4) : mosquées et minarets exacts, monuments, fontaines, sites historiques
+    W["landmarks"], W["ruines_osm"] = [], []
+    fo = os.path.join(raw, "osm_lieux.json")
+    if os.path.exists(fo):
+        els = json.load(open(fo, encoding="utf-8")).get("elements", [])
+
+        def geom_of(el):
+            if el["type"] == "node":
+                return Point(*xy(el["lon"], el["lat"]))
+            if el["type"] == "way" and el.get("geometry"):
+                pts = [xy(q["lon"], q["lat"]) for q in el["geometry"]]
+                if len(pts) >= 4 and pts[0] == pts[-1]:
+                    return P(Polygon(pts))
+                return LineString(pts) if len(pts) > 1 else None
+            if el["type"] == "relation":
+                polys = []
+                for m in el.get("members", []):
+                    if m.get("role") == "outer" and m.get("geometry"):
+                        pts = [xy(q["lon"], q["lat"]) for q in m["geometry"]]
+                        if len(pts) >= 4:
+                            polys.append(Polygon(pts))
+                return P(unary_union(polys)) if polys else None
+            return None
+
+        def num(v):
+            try:
+                return float(str(v).replace("m", "").replace(",", ".").split(";")[0].strip())
+            except Exception:
+                return None
+
+        bt = shapely.STRtree([b["poly"] for b in W["buildings"]])
+        n_new = n_osm = n_min = 0
+        minarets = []
+        for el in els:
+            t = el.get("tags") or {}
+            g = geom_of(el)
+            if g is None or g.is_empty:
+                continue
+            nm = t.get("name:fr") or t.get("name") or t.get("name:ar")
+            if t.get("man_made") == "minaret" or t.get("tower:type") == "minaret":
+                c_ = g.centroid
+                minarets.append((c_.x, c_.y, num(t.get("height"))))
+                n_min += 1
+                continue
+            if t.get("religion") == "muslim" or t.get("building") == "mosque":
+                hh = num(t.get("height")) or ((num(t.get("building:levels")) or 0) * 3.4) or None
+                if g.geom_type in ("Polygon", "MultiPolygon") and g.area > 25:
+                    cand = [k for k in bt.query(g) if W["buildings"][k]["poly"].intersection(g).area > 0.3 * W["buildings"][k]["poly"].area]
+                    if cand:
+                        k = max(cand, key=lambda k: W["buildings"][k]["poly"].area)
+                        b = W["buildings"][k]
+                    else:                       # mosquée dessinée dans OSM mais absente des bâtiments Overture : on l'ajoute
+                        b = {"poly": g if g.geom_type == "Polygon" else max(g.geoms, key=lambda q: q.area), "h": hh or 7.5,
+                             "known": bool(hh), "cls": "mosque", "name": nm, "src": "osm"}
+                        W["buildings"].append(b); n_new += 1
+                else:
+                    near = [k for k in bt.query(g.buffer(25)) if W["buildings"][k]["poly"].area > 40]
+                    if not near:
+                        continue
+                    k = min(near, key=lambda k: W["buildings"][k]["poly"].distance(g) - 0.002 * W["buildings"][k]["poly"].area)
+                    b = W["buildings"][k]
+                b["cls"] = "mosque"; b["osm"] = True
+                if nm and not any(k in (b.get("name") or "") for k in ("جامع", "مسجد", "عاشور")):
+                    b["name"] = nm                 # le nom OSM de la mosquée prime (sauf nom de mosquée déjà connu)
+                if hh:
+                    b["h"] = max(4.0, min(hh, 14.0)); b["known"] = True
+                n_osm += 1
+                continue
+            # lieux remarquables : modèles génériques à leur position exacte
+            kind = None
+            if nm and any(k in nm for k in ("الجرة", "La Jarre", "Jarre")):
+                kind = None                     # la jarre géante a son propre modèle (config/monuments.json)
+            elif nm and any(k in nm for k in ("قوس", "Arc ")):
+                kind = "arc"
+            elif t.get("amenity") == "fountain":
+                kind = "fontaine"
+            elif t.get("historic") in ("monument", "memorial") or t.get("memorial") or t.get("tourism") == "artwork":
+                kind = "monument"
+            elif t.get("amenity") == "clock" or t.get("man_made") in ("tower", "water_tower", "lighthouse"):
+                kind = "tour"
+            elif t.get("historic") in ("archaeological_site", "ruins") and g.geom_type in ("Polygon", "MultiPolygon") and g.area > 150:
+                W["ruines_osm"].append(g)
+                kind = None
+            if kind:
+                c_ = g.centroid if g.geom_type != "Point" else g
+                W["landmarks"].append({"kind": kind, "x": float(c_.x), "y": float(c_.y), "nom": nm,
+                                       "h": num(t.get("height")), "sous": t.get("man_made") or t.get("historic") or ""})
+            if nm:
+                tf = {"fontaine": "Fontaine", "monument": "Monument", "tour": "Tour", "arc": "Monument"}.get(kind) or \
+                     ("Site historique" if t.get("historic") else "Musée" if t.get("tourism") == "museum" else "Lieu")
+                W.setdefault("osm_places", []).append({"nom": nm, "categorie": "osm", "type_fr": tf, "x": round(float(g.centroid.x), 1), "y": round(float(g.centroid.y), 1)})
+        # une mosquée devinée d'après Overture à moins de 90 m d'une mosquée exacte d'OSM est un doublon : on l'annule
+        osm_m = [b["poly"].centroid for b in W["buildings"] if b["cls"] == "mosque" and b.get("osm")]
+        if osm_m:
+            for b in W["buildings"]:
+                if b["cls"] == "mosque" and not b.get("osm") and min(c_.distance(b["poly"].centroid) for c_ in osm_m) < 90:
+                    b["cls"], b["name"] = "yes", None
+        # chaque minaret cartographié va à la mosquée la plus proche (30 m)
+        mos_idx = [k for k, b in enumerate(W["buildings"]) if b["cls"] == "mosque"]
+        for mx_, my_, mh in minarets:
+            pt = Point(mx_, my_)
+            k = min(mos_idx, key=lambda k: W["buildings"][k]["poly"].distance(pt), default=None)
+            if k is not None and W["buildings"][k]["poly"].distance(pt) < 30:
+                W["buildings"][k]["minaret"] = (mx_, my_)
+                if mh:
+                    W["buildings"][k]["minaret_h"] = mh
+        for k in mos_idx:                       # style stable par mosquée
+            r_ = random.Random(k * 977)
+            W["buildings"][k]["mstyle"] = r_.choices((0, 1, 2), (4, 3, 3) if W["buildings"][k]["poly"].area > 250 else (2, 1, 5))[0]
+            W["buildings"][k]["mgreen"] = r_.random() < 0.35
+        print(f"  OpenStreetMap : {n_osm} mosquées (dont {n_new} ajoutées), {n_min} minarets exacts, "
+              f"{len(W['landmarks'])} monuments/fontaines/tours, {len(W['ruines_osm'])} sites archéologiques")
+        # liste des mosquées pour l'utilisateur (afin d'envoyer des photos de celles à modéliser sur mesure)
+        W["liste_mosquees"] = []
+        for k in mos_idx:
+            b = W["buildings"][k]; c_ = b["poly"].centroid
+            lon = ORIGIN[0] + c_.x / (111320 * K); lat = ORIGIN[1] + c_.y / 110574
+            W["liste_mosquees"].append({"nom": b.get("name") or "(sans nom)", "lat": round(lat, 6), "lon": round(lon, 6),
+                                        "minaret_exact": bool(b.get("minaret")), "source": "OSM" if b.get("osm") else "Overture"})
+
+    # --- façades : style par bâtiment + rez-de-chaussée commerçant là où Overture recense un commerce
+    NON_SHOP = ("mosque", "school", "park", "beach", "hospital", "police", "town_hall", "place_of_worship", "landmark",
+                "college", "university", "kindergarten", "cemetery", "bus_station", "train_station", "playground", "monument")
+    shop_pts = []
+    for f in feats("place"):
+        g, p = f["geometry"], f["properties"]
+        cat = ((p.get("categories") or {}).get("primary") or p.get("basic_category")
+               or ((p.get("taxonomy") or {}).get("primary") if isinstance(p.get("taxonomy"), dict) else "") or "")
+        if g["type"] == "Point" and cat and not any(k in cat for k in NON_SHOP):
+            shop_pts.append(Point(*xy(*g["coordinates"][:2])))
+    btree = shapely.STRtree([b["poly"] for b in W["buildings"]])
+    for b in W["buildings"]:
+        b["shop"] = False
+    for pt in shop_pts:
+        near = btree.query(pt.buffer(10))
+        if len(near):
+            k = min(near, key=lambda k: W["buildings"][k]["poly"].distance(pt))
+            if W["buildings"][k]["poly"].distance(pt) < 10:
+                W["buildings"][k]["shop"] = True
+    for i, b in enumerate(W["buildings"]):
+        b["style"] = random.Random(i * 7919).randrange(8)
+        if b["h"] >= 5 * 3.2 - 0.1 and b["poly"].centroid.distance(Point(*CENTRE_MODERNE)) < 900 \
+                and b["poly"].centroid.distance(Point(*MEDINA)) > MEDINA_R + 120 and random.Random(i * 31).random() < 0.35:
+            b["style"] = 8           # immeuble de bureaux à façade vitrée bleue (centre de Nabeul)
+    print(f"  bâtiments avec boutique au rez-de-chaussée : {sum(b['shop'] for b in W['buildings'])}")
+
     # --- lieux
     W["places"] = []
     for f in feats("place"):
@@ -231,9 +519,22 @@ def load_world(raw, zone_bbox):
         if g["type"] != "Point" or not nm:
             continue
         x, y = xy(*g["coordinates"][:2])
-        cat = (p.get("categories") or {}).get("primary") or ""
-        W["places"].append({"nom": nm, "categorie": cat, "type_fr": CAT_FR.get(cat, cat.replace("_", " ").capitalize() or "Lieu"),
+        cat = (p.get("categories") or {}).get("primary") or p.get("basic_category") or ""
+        tf = "Mosquée" if any(k in nm.lower() for k in ("جامع", "مسجد", "mosqu")) else CAT_FR.get(cat, cat.replace("_", " ").capitalize() or "Lieu")
+        W["places"].append({"nom": nm, "categorie": cat, "type_fr": tf,
                             "x": round(float(x), 1), "y": round(float(y), 1)})
+    for op in W.get("osm_places", []):          # noms OpenStreetMap absents d'Overture
+        if not any(abs(p_["x"] - op["x"]) < 30 and abs(p_["y"] - op["y"]) < 30 and p_["nom"] == op["nom"] for p_ in W["places"]):
+            W["places"].append(op)
+    # --- monuments faits sur mesure (config/monuments.json)
+    W["monuments"] = []
+    fm = os.path.join(ROOT, "config", "monuments.json")
+    if os.path.exists(fm):
+        for key, m in json.load(open(fm, encoding="utf-8")).items():
+            if isinstance(m, dict) and m.get("lon") is not None and m.get("lat") is not None:
+                mx_, my_ = xy(m["lon"], m["lat"])
+                W["monuments"].append((key, float(mx_), float(my_), m))
+        print(f"  monuments sur mesure placés : {len(W['monuments'])}")
     return W
 
 
@@ -299,12 +600,17 @@ def nappe(geom, dz, sub=22.0):
     return trimesh.util.concatenate(out) if out else None
 
 
-def prism(poly, z0, h, wall, parapet=True):
+def prism(poly, z0, h, wall, parapet=True, floor0=None, facade=None):
+    """volume de bâtiment. L'alpha des couleurs transmet au jeu la phase des étages (hauteur du rez-de-chaussée
+    modulo 3,2 m), pour que les fenêtres dessinées par le shader tombent sur les bons étages. 255 = pas de fenêtres."""
     m = trimesh.creation.extrude_polygon(poly, h)
     m.apply_translation([0, 0, z0])
-    c = np.tile(np.array([*wall, 255], dtype=np.uint8), (len(m.faces), 1))
-    c[m.face_normals[:, 2] > 0.9] = [*COL["Toits"], 255]
+    a = 255 if floor0 is None else int(round((floor0 % 3.2) / 3.2 * 250))
+    c = np.tile(np.array([*wall, a], dtype=np.uint8), (len(m.faces), 1))
+    c[m.face_normals[:, 2] > 0.9] = [*COL["Toits"], a]
     m.visual.face_colors = c
+    m.unmerge_vertices()  # un sommet par face : normales exactes et nettes pour les fenêtres du shader
+    m.vertex_attributes["_facade"] = facade_coords(m, poly, floor0, facade)
     parts = [m]
     if parapet and poly.area > 60:
         ring = poly.difference(poly.buffer(-0.35))
@@ -312,10 +618,51 @@ def prism(poly, z0, h, wall, parapet=True):
             try:
                 p = trimesh.creation.extrude_polygon(g, 0.9)
                 p.apply_translation([0, 0, z0 + h])
-                parts.append(color(p, wall))
+                p = color(p, wall)
+                p.unmerge_vertices()
+                p.vertex_attributes["_facade"] = np.full((len(p.vertices), 4), -1.0, np.float32)  # acrotère : mur nu
+                parts.append(p)
             except Exception:
                 pass
     return trimesh.util.concatenate(parts)
+
+
+BAY = 3.3     # largeur visée d'une travée de façade (m)
+STOREY = 3.2  # hauteur d'un étage (m)
+
+
+def facade_coords(m, poly, floor0, facade):
+    """Pour chaque sommet : (travée, étage, nb d'étages, style + 10 x boutique). -1 = pas de façade (toit, bâtiment spécial).
+    Chaque mur reçoit un nombre entier de travées, pour que les images de façade tombent juste d'un coin à l'autre."""
+    att = np.full((len(m.vertices), 4), -1.0, np.float32)
+    if facade is None or floor0 is None:
+        return att
+    fn = m.face_normals
+    vert_f = np.where(np.abs(fn[:, 2]) < 0.5)[0]
+    if not len(vert_f):
+        return att
+    edges = []
+    for ring in [poly.exterior, *poly.interiors]:
+        c = np.array(ring.coords)
+        edges += [(c[k], c[k + 1]) for k in range(len(c) - 1) if np.linalg.norm(c[k + 1] - c[k]) > 0.05]
+    A = np.array([e[0] for e in edges]); B = np.array([e[1] for e in edges])
+    D = B - A; L = np.linalg.norm(D, axis=1); U = D / L[:, None]
+    nb = np.maximum(1, np.round(L / BAY))
+    cen = m.triangles_center[vert_f][:, :2]
+    # segment le plus proche de chaque triangle de mur
+    t = np.clip(np.einsum("ted,ed->te", cen[:, None, :] - A[None], U), 0, L[None])
+    proj = A[None] + t[..., None] * U[None]
+    e_idx = np.argmin(np.linalg.norm(cen[:, None, :] - proj, axis=2), axis=1)
+    vids = m.faces[vert_f]                     # (n, 3)
+    ei = np.repeat(e_idx, 3)
+    pv = m.vertices[vids.ravel()]
+    u = np.einsum("nd,nd->n", pv[:, :2] - A[ei], U[ei]) / L[ei] * nb[ei]
+    v = (pv[:, 2] - floor0) / STOREY
+    att[vids.ravel(), 0] = np.clip(u, 0, None)
+    att[vids.ravel(), 1] = v
+    att[vids.ravel(), 2] = facade["floors"]
+    att[vids.ravel(), 3] = facade["style"] + (10 if facade["shop"] else 0)
+    return att
 
 
 def vertical(poly, h, rgb, extra=0.3):
@@ -327,23 +674,602 @@ def vertical(poly, h, rgb, extra=0.3):
     return color(m, rgb)
 
 
+# objets répétés (arbres, voitures, lampadaires) : enregistrés comme instances dans le JSON de la tuile ;
+# le jeu affiche un modèle détaillé unique, répété des milliers de fois (web/assets/props, tools/make_props.py)
+PROPS = {}
+
+
+def prop(kind, x, y, z, rot, extra):
+    PROPS.setdefault(kind, []).append([round(x, 2), round(y, 2), round(z, 2), round(rot, 2), extra])
+
+
 def tree_mesh(rnd, x, y, kind):
     z = float(H(x, y))
+    k_ = "tree" if kind == "street_tree" else ("bush" if kind.startswith("bush") else kind)
+    sc = {"palm": rnd.uniform(0.8, 1.2), "araucaria": rnd.uniform(0.8, 1.25), "ficus": rnd.uniform(0.9, 1.1)}.get(k_, rnd.uniform(0.75, 1.25))
+    prop(k_, x, y, z, rnd.uniform(0, 6.283), round(sc, 2))
+    return []
     if kind == "palm":
         h = rnd.uniform(6, 9)
         a = trimesh.creation.cylinder(radius=0.25, height=h, sections=6); a.apply_translation((x, y, z + h / 2))
         b = trimesh.creation.cone(radius=2.6, height=1.6, sections=7)
         b.apply_transform(trimesh.transformations.rotation_matrix(math.pi, (1, 0, 0))); b.apply_translation((x, y, z + h + 0.8))
         return [color(a, (120, 92, 60)), color(b, (62, 128, 58))]
+    if kind == "araucaria":  # pin de Norfolk : grand, étagé, très présent sur les ronds-points et avenues de Nabeul
+        h = rnd.uniform(11, 16)
+        out = [color(trimesh.creation.cylinder(radius=0.22, height=h, sections=6), (110, 86, 64))]
+        out[0].apply_translation((x, y, z + h / 2))
+        for t_ in np.linspace(0.3, 0.95, 6):
+            r_ = (1 - t_) * 3.2 + 0.5
+            tier = trimesh.creation.cone(radius=r_, height=1.1, sections=8)
+            tier.apply_translation((x, y, z + h * t_))
+            out.append(color(tier, (48, 92, 52)))
+        return out
     if kind in ("bush", "bush_lit"):  # bush_lit : posé au fond du lit de l'oued (1,6 m plus bas)
         b = trimesh.creation.icosphere(subdivisions=0, radius=rnd.uniform(0.8, 1.4))
         b.apply_translation((x, y, z + (-1.0 if kind == "bush_lit" else 0.5)))
         return [color(b, (110, 128, 76))]
+    if kind == "ficus":      # ficus taillé en boîte, houppier large et plat : les rangées forment une voûte continue
+        h = rnd.uniform(2.3, 2.8)
+        a = trimesh.creation.cylinder(radius=0.2, height=h + 0.6, sections=6); a.apply_translation((x, y, z + (h + 0.6) / 2))
+        b = trimesh.creation.icosphere(subdivisions=1, radius=1.0)
+        b.apply_scale((3.3, 3.3, 1.35)); b.apply_translation((x, y, z + h + 1.2))
+        w_ = trimesh.creation.cylinder(radius=0.23, height=1.3, sections=6); w_.apply_translation((x, y, z + 0.65))
+        return [color(a, (120, 100, 80)), color(b, (60, 104, 56)), color(w_, (244, 244, 240))]
+    if kind == "street_tree":
+        kind = "tree"
     h = rnd.uniform(2.5, 4) if kind == "tree" else rnd.uniform(1.6, 2.4)   # "olive" : arbre de verger, plus bas
     r = rnd.uniform(1.6, 2.6) if kind == "tree" else rnd.uniform(1.3, 1.9)
     a = trimesh.creation.cylinder(radius=0.18, height=h, sections=5); a.apply_translation((x, y, z + h / 2))
-    b = trimesh.creation.icosphere(subdivisions=0, radius=r); b.apply_translation((x, y, z + h + r * 0.6))
-    return [color(a, (110, 86, 60)), color(b, (78, 120, 62) if kind == "tree" else (120, 136, 88))]
+    b = trimesh.creation.icosphere(subdivisions=1, radius=r); b.apply_translation((x, y, z + h + r * 0.6))
+    b.vertices[:, 2] = b.vertices[:, 2] * 0.85 + (z + h + r * 0.6) * 0.15            # houppier un peu aplati, comme les ficus de rue
+    out = [color(a, (110, 86, 60)), color(b, (78, 120, 62) if kind == "tree" else (120, 136, 88))]
+    if kind in ("tree", "street_tree"):                                             # tronc chaulé en blanc, comme dans les rues de Nabeul
+        w_ = trimesh.creation.cylinder(radius=0.21, height=1.2, sections=6); w_.apply_translation((x, y, z + 0.6))
+        out.append(color(w_, (244, 244, 240)))
+    return out
+
+
+def mosque_parts(p, base, h, rnd, b=None):
+    """mosquée de quartier à la tunisienne : coupole sur la salle de prière et minaret carré.
+    Position et hauteur du minaret : celles d'OpenStreetMap quand elles sont cartographiées.
+    Trois styles observés au Cap Bon : traditionnel (fût blanc, toit pyramidal de tuiles vertes),
+    moderne (fût élancé à bandeaux de céramique, lanternon octogonal), petit (fût court crénelé)."""
+    b = b or {}
+    out = []
+    W_ = (250, 248, 242)
+    top = base + h
+    inner = p.buffer(-2)
+    c = (inner if not inner.is_empty else p).representative_point()
+    style = b.get("mstyle", rnd.randrange(3))
+    green = b.get("mgreen", rnd.random() < 0.35)
+    r = max(2.5, min(7.0, math.sqrt(p.area) / 3.2))
+    dome = trimesh.creation.icosphere(subdivisions=3, radius=r)
+    dome.vertices[:, 2] = np.maximum(dome.vertices[:, 2], 0) * (0.85 if style != 1 else 1.0)
+    dome.apply_translation((c.x, c.y, top + 0.9))
+    drum = trimesh.creation.cylinder(radius=r * 1.02, height=1.2, sections=24); drum.apply_translation((c.x, c.y, top + 0.6))
+    fin = trimesh.creation.cylinder(radius=0.05, height=1.2, sections=6); fin.apply_translation((c.x, c.y, top + 0.9 + r * 0.9 + 0.6))
+    out += [color(drum, W_), color(dome, (52, 136, 84) if green else (240, 238, 228)), color(fin, (200, 170, 60))]
+    band = p.exterior.buffer(0.1, cap_style=2, join_style=2)
+    try:
+        bm = trimesh.creation.extrude_polygon(band, 0.3); bm.apply_translation((0, 0, top - 0.35))
+        out.append(color(bm, (46, 120, 80) if green else (34, 100, 176)))
+    except Exception:
+        pass
+    # minaret : point OpenStreetMap s'il existe, sinon le coin le plus éloigné de la coupole
+    if b.get("minaret"):
+        mx, my = b["minaret"]
+    else:
+        corner = max(p.exterior.coords[:-1], key=lambda q: math.dist(q, (c.x, c.y)))
+        mx, my = corner
+        vx, vy = c.x - mx, c.y - my
+        L = math.hypot(vx, vy) or 1
+        mx, my = mx + vx / L * 2.6, my + vy / L * 2.6
+    side = {0: 3.6, 1: 3.0, 2: 2.8}[style]
+    total = b.get("minaret_h") or (h + {0: rnd.uniform(11, 16), 1: rnd.uniform(16, 24), 2: rnd.uniform(5, 8)}[style])
+    hm = max(h + 3, total - {0: 4.5, 1: 6.0, 2: 3.2}[style])           # hauteur du fût (le reste : balcon, lanternon, toit)
+    shaft = trimesh.creation.box(extents=(side, side, hm)); shaft.apply_translation((mx, my, base + hm / 2))
+    parts = [color(shaft, (240, 236, 226) if style != 1 else (232, 222, 200))]
+    if style == 1:      # bandeaux de céramique bleue et verte tous les 4 m
+        for z in np.arange(base + 3, base + hm - 1, 4.0):
+            bd = trimesh.creation.box(extents=(side + 0.08, side + 0.08, 0.45)); bd.apply_translation((mx, my, z))
+            parts.append(color(bd, (34, 100, 176) if int(z) % 2 else (46, 130, 90)))
+    balc = trimesh.creation.box(extents=(side + 0.9, side + 0.9, 0.35)); balc.apply_translation((mx, my, base + hm + 0.15))
+    parts.append(color(balc, W_))
+    for dx in (-1, 0, 1):  # merlons sur les 4 côtés
+        for sx, sy in ((dx, -1), (dx, 1), (-1, dx), (1, dx)):
+            mer = trimesh.creation.box(extents=(0.5, 0.5, 0.7))
+            mer.apply_translation((mx + sx * (side + 0.6) / 2, my + sy * (side + 0.6) / 2, base + hm + 0.65))
+            parts.append(color(mer, W_))
+    if style == 2:      # petit minaret : simple lanterne et petite coupole
+        lan = trimesh.creation.box(extents=(side * 0.6, side * 0.6, 1.8)); lan.apply_translation((mx, my, base + hm + 1.2))
+        cap = trimesh.creation.icosphere(subdivisions=2, radius=side * 0.32); cap.vertices[:, 2] = np.maximum(cap.vertices[:, 2], 0)
+        cap.apply_translation((mx, my, base + hm + 2.1)); ztop = base + hm + 2.1 + side * 0.32
+        parts += [color(lan, W_), color(cap, (52, 136, 84) if green else W_)]
+    elif style == 1:    # lanternon octogonal et bulbe
+        lan = trimesh.creation.cylinder(radius=side * 0.38, height=3.2, sections=8); lan.apply_translation((mx, my, base + hm + 1.9))
+        cap = trimesh.creation.icosphere(subdivisions=2, radius=side * 0.4); cap.vertices[:, 2] = np.maximum(cap.vertices[:, 2], 0) * 1.4
+        cap.apply_translation((mx, my, base + hm + 3.5)); ztop = base + hm + 3.5 + side * 0.56
+        parts += [color(lan, W_), color(cap, (52, 136, 84))]
+    else:               # traditionnel : lanternon carré et toit pyramidal de tuiles vertes
+        lan = trimesh.creation.box(extents=(side * 0.55, side * 0.55, 2.6)); lan.apply_translation((mx, my, base + hm + 1.6))
+        cap = trimesh.creation.cone(radius=side * 0.48, height=1.7, sections=4)
+        cap.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 4, (0, 0, 1))); cap.apply_translation((mx, my, base + hm + 2.9))
+        ztop = base + hm + 4.6
+        parts += [color(lan, W_), color(cap, (46, 120, 80))]
+    rod = trimesh.creation.cylinder(radius=0.06, height=1.4, sections=6); rod.apply_translation((mx, my, ztop + 0.6))
+    cres = trimesh.creation.torus(major_radius=0.25, minor_radius=0.05, major_sections=10, minor_sections=4)
+    cres.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, (1, 0, 0))); cres.apply_translation((mx, my, ztop + 1.45))
+    parts += [color(rod, (200, 170, 60)), color(cres, (200, 170, 60))]
+    # fenêtres hautes et étroites du minaret (une par face, tous les 3,5 m)
+    for z in np.arange(base + min(h, hm) + 1.5, base + hm - 1.5, 3.5):
+        for ang in (0, 90, 180, 270):
+            wv = trimesh.creation.box(extents=(0.5, 0.12, 1.3))
+            wv.apply_transform(trimesh.transformations.rotation_matrix(math.radians(ang), (0, 0, 1)))
+            ox, oy = math.sin(math.radians(ang)) * side / 2, -math.cos(math.radians(ang)) * side / 2
+            wv.apply_translation((mx + ox * 1.02, my + oy * 1.02, z))
+            parts.append(color(wv, (40, 50, 60)))
+    return out + parts
+
+
+def roof_equipment(p, top, floors, rnd):
+    """ce qu'on voit sur les toits-terrasses de Nabeul : citernes, paraboles, antennes, cage d'escalier, fers d'attente"""
+    out = []
+    inner = p.buffer(-1.0)
+    if inner.is_empty or inner.area < 8:
+        return out
+    x0, y0, x1, y1 = inner.bounds
+
+    def spot(margin=0.0):
+        for _ in range(12):
+            pt = Point(rnd.uniform(x0, x1), rnd.uniform(y0, y1))
+            if inner.buffer(-margin).contains(pt):
+                return pt.x, pt.y
+        return None
+
+    if floors >= 1 and p.area > 55 and rnd.random() < 0.6:          # cage d'escalier qui débouche sur la terrasse
+        q_ = spot(1.4)
+        if q_:
+            a = rnd.uniform(0, 180)
+            cg = trimesh.creation.box(extents=(2.4, 2.8, 2.4))
+            cg.apply_transform(trimesh.transformations.rotation_matrix(math.radians(a), (0, 0, 1)))
+            cg.apply_translation((q_[0], q_[1], top + 1.2))
+            out.append(color(cg, (238, 236, 230)))
+            dr = trimesh.creation.box(extents=(0.9, 0.08, 2.0))
+            dr.apply_transform(trimesh.transformations.rotation_matrix(math.radians(a), (0, 0, 1)))
+            dr.apply_translation((q_[0] + math.sin(math.radians(a)) * 1.42, q_[1] - math.cos(math.radians(a)) * 1.42, top + 1.0))
+            out.append(color(dr, (31, 94, 168)))
+    for _ in range(1 if rnd.random() < 0.75 else 2 if rnd.random() < 0.4 else 0):   # citerne d'eau (plastique noir, blanc ou bleu)
+        q_ = spot(0.6)
+        if q_:
+            r_ = rnd.uniform(0.45, 0.6)
+            ct = trimesh.creation.cylinder(radius=r_, height=1.1, sections=10)
+            ct.apply_translation((q_[0], q_[1], top + 0.35 + 0.55))
+            st = trimesh.creation.box(extents=(r_ * 2.1, r_ * 2.1, 0.35)); st.apply_translation((q_[0], q_[1], top + 0.17))
+            out += [color(ct, rnd.choice([(40, 40, 42), (40, 40, 42), (230, 230, 226), (60, 110, 170)])), color(st, (170, 166, 158))]
+    if rnd.random() < 0.55:                                          # parabole tournée vers le sud
+        q_ = spot(0.4)
+        if q_:
+            d_ = trimesh.creation.cylinder(radius=0.42, height=0.06, sections=12)
+            d_.apply_transform(trimesh.transformations.rotation_matrix(math.radians(60), (1, 0, 0)))
+            d_.apply_translation((q_[0], q_[1], top + 0.9))
+            m_ = trimesh.creation.cylinder(radius=0.03, height=0.9, sections=4); m_.apply_translation((q_[0], q_[1], top + 0.45))
+            out += [color(d_, (226, 226, 222)), color(m_, (120, 120, 120))]
+    if rnd.random() < 0.3:                                           # vieille antenne râteau
+        q_ = spot(0.3)
+        if q_:
+            m_ = trimesh.creation.cylinder(radius=0.03, height=3.0, sections=4); m_.apply_translation((q_[0], q_[1], top + 1.5))
+            out.append(color(m_, (110, 110, 110)))
+            for zz in (2.4, 2.75):
+                b_ = trimesh.creation.box(extents=(1.2, 0.03, 0.03)); b_.apply_translation((q_[0], q_[1], top + zz))
+                out.append(color(b_, (110, 110, 110)))
+    if floors <= 2 and rnd.random() < 0.18:                          # fers d'attente : l'étage suivant n'est pas encore construit
+        for cx, cy in list(p.minimum_rotated_rectangle.exterior.coords)[:-1]:
+            pt = nearest_points(inner, Point(cx, cy))[0]
+            for dx, dy in ((0, 0), (0.12, 0), (0, 0.12), (0.12, 0.12)):
+                rb = trimesh.creation.cylinder(radius=0.02, height=1.1, sections=3)
+                rb.apply_translation((pt.x + dx, pt.y + dy, top + 0.55))
+                out.append(color(rb, (90, 60, 45)))
+            pl = trimesh.creation.box(extents=(0.35, 0.35, 0.25)); pl.apply_translation((pt.x + 0.06, pt.y + 0.06, top + 0.12))
+            out.append(color(pl, (186, 182, 172)))
+    return out
+
+
+def _quad_mesh(corners, uv, tex):
+    """quadrilatère texturé (pour les monuments faits sur mesure)"""
+    v = np.array(corners, float)
+    f = np.array([[0, 1, 2], [0, 2, 3]])
+    return trimesh.Trimesh(v, f, visual=trimesh.visual.TextureVisuals(uv=np.array(uv, float), image=tex), process=False)
+
+
+_TEX = {}
+
+
+def monument_tex(name):
+    if name not in _TEX:
+        from PIL import Image
+        _TEX[name] = Image.open(os.path.join(ROOT, "web", "assets", "monuments", name)).convert("RGB")
+    return _TEX[name]
+
+
+def sidi_achour(p, base, h, rnd):
+    """mosquée Sidi Achour (Nabeul) d'après photo : minaret carré très élancé habillé de losanges coufiques,
+    base en céramique, lanternon à deux étages d'arcades en brique, toit pyramidal ; coupole blanche côtelée ;
+    arcades à claveaux bleus et blancs, bandeau bleu en haut des murs"""
+    out, tex_parts = [], []
+    top = base + h
+    inner = p.buffer(-2)
+    c = (inner if not inner.is_empty else p).representative_point()
+    # coupole côtelée
+    r = max(3.0, min(6.5, math.sqrt(p.area) / 3.4))
+    dome = trimesh.creation.icosphere(subdivisions=4, radius=r)
+    v = dome.vertices
+    az = np.arctan2(v[:, 1], v[:, 0])
+    k = 1 + 0.045 * np.cos(az * 16) * np.clip(v[:, 2] / r, 0, 1) ** 0.5
+    v[:, 0] *= k; v[:, 1] *= k
+    v[:, 2] = np.maximum(v[:, 2], 0) * 0.95
+    dome.vertices = v
+    dome.apply_translation((c.x, c.y, top + 1.4))
+    drum = trimesh.creation.cylinder(radius=r * 1.03, height=1.4, sections=32); drum.apply_translation((c.x, c.y, top + 0.7))
+    fin = trimesh.creation.icosphere(subdivisions=1, radius=0.35); fin.apply_translation((c.x, c.y, top + 1.4 + r * 0.95 + 0.3))
+    out += [color(drum, (246, 245, 240)), color(dome, (242, 238, 226)), color(fin, (40, 110, 180))]
+    # bandeau bleu au sommet des murs
+    band = p.exterior.buffer(0.12, cap_style=2, join_style=2)
+    try:
+        bm = trimesh.creation.extrude_polygon(band, 0.45); bm.apply_translation((0, 0, top - 0.5))
+        out.append(color(bm, (34, 100, 176)))
+    except Exception:
+        pass
+    # arcades : sur le plus long côté, ouvertures sombres bordées de claveaux bleus et blancs
+    ext = list(p.exterior.coords)
+    a, e = max(zip(ext[:-1], ext[1:]), key=lambda ab: math.dist(*ab))
+    Ln = math.dist(a, e); ux, uy = (e[0] - a[0]) / Ln, (e[1] - a[1]) / Ln
+    nx, ny = uy, -ux
+    if Point((a[0] + e[0]) / 2 + nx * 0.6, (a[1] + e[1]) / 2 + ny * 0.6).within(p):
+        nx, ny = -nx, -ny
+    ang = math.atan2(uy, ux)
+    n_arc = max(2, int(Ln // 4.2))
+    for i_ in range(n_arc):
+        t = (i_ + 0.5) / n_arc * Ln
+        cx, cy = a[0] + ux * t + nx * 0.05, a[1] + uy * t + ny * 0.05
+        op = trimesh.creation.box(extents=(2.2, 0.12, 3.0))
+        op.apply_transform(trimesh.transformations.rotation_matrix(ang, (0, 0, 1))); op.apply_translation((cx, cy, base + 0.4 + 1.5))
+        out.append(color(op, (70, 64, 58)))
+        for j_ in range(9):                                            # claveaux alternés autour de l'arc
+            th = math.pi * j_ / 8
+            vx, vz = -math.cos(th) * 1.25, math.sin(th) * 0.9
+            vs = trimesh.creation.box(extents=(0.32, 0.14, 0.32))
+            vs.apply_translation((vx, 0, 0))
+            vs.apply_transform(trimesh.transformations.rotation_matrix(ang, (0, 0, 1)))
+            vs.apply_translation((cx, cy, base + 0.4 + 3.0 + vz))
+            out.append(color(vs, (34, 100, 176) if j_ % 2 else (248, 248, 246)))
+    # minaret : au coin le plus éloigné de la coupole
+    corner = max(p.exterior.coords[:-1], key=lambda q_: math.dist(q_, (c.x, c.y)))
+    mx, my = corner
+    vx, vy = c.x - mx, c.y - my
+    L_ = math.hypot(vx, vy) or 1
+    mx, my = mx + vx / L_ * 3.0, my + vy / L_ * 3.0
+    s2 = 2.1                                   # demi-côté : 4,2 m
+    z0 = base + 0.4
+    hb, hf = 4.5, 26.0                         # base en céramique, fût à losanges
+    fut, cer = monument_tex("sidi_achour_fut.jpg"), monument_tex("sidi_achour_base.jpg")
+    for (sx, sy), (ex, ey) in (((-1, -1), (1, -1)), ((1, -1), (1, 1)), ((1, 1), (-1, 1)), ((-1, 1), (-1, -1))):
+        A = (mx + sx * s2, my + sy * s2); B = (mx + ex * s2, my + ey * s2)
+        tex_parts.append(_quad_mesh([(*A, z0), (*B, z0), (*B, z0 + hb), (*A, z0 + hb)], [(0, 0), (1, 0), (1, 1), (0, 1)], cer))
+        tex_parts.append(_quad_mesh([(*A, z0 + hb), (*B, z0 + hb), (*B, z0 + hb + hf), (*A, z0 + hb + hf)],
+                                    [(0, 0), (1, 0), (1, 1), (0, 1)], fut))
+    zt = z0 + hb + hf
+    core = trimesh.creation.box(extents=(2 * s2 - 0.05, 2 * s2 - 0.05, hb + hf)); core.apply_translation((mx, my, z0 + (hb + hf) / 2))
+    out.append(color(core, (226, 220, 206)))
+    # corniche verte puis lanternon en brique à deux étages d'arcades
+    for zz, sz, hh, col in ((zt, 2 * s2 + 0.5, 0.35, (40, 96, 70)), (zt + 0.35, 2 * s2 + 0.2, 3.0, (186, 128, 94)),
+                            (zt + 3.35, 2 * s2 + 0.7, 0.3, (232, 226, 210)), (zt + 3.65, 2 * s2 - 0.6, 2.6, (190, 132, 98)),
+                            (zt + 6.25, 2 * s2 - 0.2, 0.3, (232, 226, 210))):
+        bx_ = trimesh.creation.box(extents=(sz, sz, hh)); bx_.apply_translation((mx, my, zz + hh / 2))
+        out.append(color(bx_, col))
+    for zz, sz, n_, hh in ((zt + 0.8, 2 * s2 + 0.2, 4, 1.9), (zt + 4.0, 2 * s2 - 0.6, 3, 1.7)):   # arcades sombres du lanternon
+        for side_ in range(4):
+            angs = math.pi / 2 * side_
+            for kk in range(n_):
+                off = (kk + 0.5) / n_ * sz - sz / 2
+                ar = trimesh.creation.box(extents=(sz / n_ * 0.55, 0.1, hh))
+                ar.apply_translation((off, -sz / 2 - 0.02, 0))
+                ar.apply_transform(trimesh.transformations.rotation_matrix(angs, (0, 0, 1)))
+                ar.apply_translation((mx, my, zz + hh / 2))
+                out.append(color(ar, (60, 46, 40)))
+    for cx_, cy_ in ((-1, -1), (1, -1), (1, 1), (-1, 1)):            # petits merlons aux angles
+        mr = trimesh.creation.box(extents=(0.4, 0.4, 0.6))
+        mr.apply_translation((mx + cx_ * (s2 + 0.15), my + cy_ * (s2 + 0.15), zt + 3.95))
+        out.append(color(mr, (232, 226, 210)))
+    roof = trimesh.creation.cone(radius=(s2 - 0.1) * 1.3, height=2.6, sections=8)
+    roof.apply_translation((mx, my, zt + 6.55))
+    rod = trimesh.creation.cylinder(radius=0.06, height=1.6, sections=6); rod.apply_translation((mx, my, zt + 9.9))
+    cres = trimesh.creation.torus(major_radius=0.35, minor_radius=0.06, major_sections=12, minor_sections=4)
+    cres.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, (1, 0, 0))); cres.apply_translation((mx, my, zt + 10.9))
+    out += [color(roof, (120, 96, 60)), color(rod, (200, 170, 60)), color(cres, (200, 170, 60))]
+    return out, tex_parts
+
+
+def jarre(x, y, hm=9.0):
+    """jarre géante de Nabeul (d'après la vidéo) : socle carrelé, pied fin, grande vasque en mosaïque, fruits rouges au sommet"""
+    z = float(H(x, y))
+    k = hm / 9.0
+    prof = [(0.01, 0), (3.2, 0), (3.2, 0.55), (2.6, 0.6), (2.6, 0.9), (0.9, 1.0), (0.55, 1.6), (0.45, 3.0), (0.6, 4.2),
+            (0.95, 4.8), (1.6, 5.4), (2.6, 6.2), (3.1, 6.9), (3.2, 7.3), (2.9, 7.6), (2.4, 7.7), (0.01, 7.75)]
+    prof = [(r * k, h * k) for r, h in prof]
+    m = trimesh.creation.revolve(np.array(prof), sections=40)
+    fz = m.triangles_center[:, 2] / k
+    ang = np.arctan2(m.triangles_center[:, 1], m.triangles_center[:, 0])
+    pal = np.array([(30, 80, 150), (240, 236, 220), (226, 176, 50), (40, 130, 90), (200, 60, 40), (60, 140, 200)])
+    band = (np.floor(fz / 0.35).astype(int) + (np.floor(ang / (np.pi / 10)).astype(int) % 2) * (fz > 4.2)) % len(pal)
+    cols = pal[band]
+    cols[fz < 1.0] = (236, 234, 226)                     # socle carrelé blanc
+    m.visual.face_colors = np.column_stack([cols, np.full(len(cols), 255)]).astype(np.uint8)
+    m.apply_translation((x, y, z))
+    out = [m]
+    rnd = random.Random(7)
+    for _ in range(14):                                  # fruits rouges posés sur la vasque
+        a_, r_ = rnd.uniform(0, 2 * math.pi), rnd.uniform(0, 2.1 * k)
+        f = trimesh.creation.icosphere(subdivisions=1, radius=0.42 * k)
+        f.apply_translation((x + math.cos(a_) * r_, y + math.sin(a_) * r_, z + 7.9 * k + rnd.uniform(0, 0.4)))
+        out.append(color(f, (240, 130, 24)))   # des oranges, d'après la vidéo
+    ring = trimesh.creation.cylinder(radius=4.6 * k, height=0.25, sections=40); ring.apply_translation((x, y, z + 0.12))
+    out.append(color(ring, (232, 230, 222)))
+    return out
+
+
+def _box(ex, ey, ez, cx, cy, cz, ang, col):
+    b_ = trimesh.creation.box(extents=(ex, ey, ez))
+    b_.apply_transform(trimesh.transformations.rotation_matrix(ang, (0, 0, 1)))
+    b_.apply_translation((cx, cy, cz))
+    return color(b_, col)
+
+
+CAR_COLS = [(238, 196, 40)] * 5 + [(240, 240, 238)] * 6 + [(170, 172, 176)] * 3 + [(110, 112, 118)] * 2 + \
+           [(30, 30, 34)] * 2 + [(150, 30, 30), (40, 70, 140)]
+
+
+def car(x, y, ang, rnd):
+    """voiture garée (dont les taxis jaunes omniprésents à Nabeul)"""
+    z = float(H(x, y))
+    ci = rnd.randrange(len(CAR_COLS))
+    prop("car", x, y, z, ang, ci)
+    return []
+    col = CAR_COLS[ci]
+    ca, sa = math.cos(ang), math.sin(ang)
+    out = [_box(4.1, 1.75, 0.7, x, y, z + 0.6, ang, col),
+           _box(2.2, 1.6, 0.6, x - ca * 0.2, y - sa * 0.2, z + 1.25, ang, (44, 52, 60)),
+           _box(2.0, 1.62, 0.08, x - ca * 0.2, y - sa * 0.2, z + 1.58, ang, col)]
+    for dx, dy in ((1.3, 0.8), (1.3, -0.8), (-1.3, 0.8), (-1.3, -0.8)):
+        out.append(_box(0.62, 0.24, 0.62, x + ca * dx - sa * dy, y + sa * dx + ca * dy, z + 0.31, ang, (24, 24, 26)))
+    if col == (238, 196, 40):          # lanterne de taxi
+        out.append(_box(0.5, 0.25, 0.18, x - ca * 0.2, y - sa * 0.2, z + 1.71, ang, (240, 240, 236)))
+    return out
+
+
+def lamp_double(x, y, ang):
+    """grand lampadaire blanc à deux bras, comme sur la corniche"""
+    z = float(H(x, y))
+    prop("lamp2", x, y, z, ang, 0)
+    return []
+    pole = trimesh.creation.cylinder(radius=0.11, height=9.0, sections=8); pole.apply_translation((x, y, z + 4.5))
+    out = [color(pole, (236, 236, 232))]
+    for sgn in (-1, 1):
+        nx, ny = -math.sin(ang) * sgn, math.cos(ang) * sgn
+        out.append(_box(0.08, 1.6, 0.08, x + nx * 0.8, y + ny * 0.8, z + 8.9, ang, (236, 236, 232)))
+        out.append(_box(0.5, 0.25, 0.14, x + nx * 1.55, y + ny * 1.55, z + 8.82, ang, (210, 210, 200)))
+    return out
+
+
+def stall(x, y, ang, rnd):
+    """étal du souk : table de marchandises colorées, bâche tendue sur deux perches"""
+    z = float(H(x, y))
+    ca, sa = math.cos(ang), math.sin(ang)
+    tarp = rnd.choice([(196, 40, 60), (30, 90, 170), (240, 240, 236), (40, 130, 90), (230, 180, 40), (130, 50, 140)])
+    goods = rnd.choice([(200, 60, 50), (60, 120, 200), (230, 200, 70), (180, 120, 70), (240, 120, 160), (90, 160, 90)])
+    out = [_box(1.6, 0.9, 0.8, x, y, z + 0.4, ang, (120, 96, 70)),
+           _box(1.5, 0.8, 0.25, x, y, z + 0.92, ang, goods),
+           _box(2.2, 2.0, 0.05, x + (-sa) * 0.4, y + ca * 0.4, z + 2.4, ang, tarp)]
+    for dx in (-1.0, 1.0):
+        pp = trimesh.creation.cylinder(radius=0.04, height=2.4, sections=4)
+        pp.apply_translation((x + ca * dx + (-sa) * 1.3, y + sa * dx + ca * 1.3, z + 1.2))
+        out.append(color(pp, (90, 80, 70)))
+    if rnd.random() < 0.5:   # vêtements suspendus
+        out.append(_box(1.4, 0.1, 1.1, x + (-sa) * 1.25, y + ca * 1.25, z + 1.65, ang, rnd.choice([(220, 60, 120), (40, 160, 170), (240, 200, 60), (90, 60, 160)])))
+    return out
+
+
+def grande_mosquee(p, base, h, rnd):
+    """Grande Mosquée de Nabeul (médina), d'après la vidéo : coupole verte en tuiles, minaret carré en brique
+    à panneaux sculptés, portail en pierre sculptée, murs blancs"""
+    out, tex_parts = [], []
+    top = base + h
+    inner = p.buffer(-3)
+    c = (inner if not inner.is_empty else p).representative_point()
+    r = max(3.5, min(7.0, math.sqrt(p.area) / 4.0))
+    dome = trimesh.creation.icosphere(subdivisions=4, radius=r)
+    v = dome.vertices
+    az = np.arctan2(v[:, 1], v[:, 0])
+    k = 1 + 0.03 * np.cos(az * 20) * np.clip(v[:, 2] / r, 0, 1) ** 0.5
+    v[:, 0] *= k; v[:, 1] *= k; v[:, 2] = np.maximum(v[:, 2], 0) * 0.9
+    dome.vertices = v
+    dome.apply_translation((c.x, c.y, top + 1.8))
+    drum = trimesh.creation.cylinder(radius=r * 1.05, height=1.8, sections=8); drum.apply_translation((c.x, c.y, top + 0.9))
+    out += [color(drum, (246, 245, 240)), color(dome, (52, 140, 84))]
+    corner = max(p.exterior.coords[:-1], key=lambda q_: math.dist(q_, (c.x, c.y)))
+    mx, my = corner
+    vx, vy = c.x - mx, c.y - my
+    L_ = math.hypot(vx, vy) or 1
+    mx, my = mx + vx / L_ * 2.8, my + vy / L_ * 2.8
+    s2, z0, hf = 1.9, base + 0.4, 28.0
+    fut = monument_tex("grande_mosquee_fut.jpg")
+    for (sx, sy), (ex, ey) in (((-1, -1), (1, -1)), ((1, -1), (1, 1)), ((1, 1), (-1, 1)), ((-1, 1), (-1, -1))):
+        A = (mx + sx * s2, my + sy * s2); B = (mx + ex * s2, my + ey * s2)
+        tex_parts.append(_quad_mesh([(*A, z0), (*B, z0), (*B, z0 + hf), (*A, z0 + hf)], [(0, 0), (1, 0), (1, 1), (0, 1)], fut))
+    core = trimesh.creation.box(extents=(2 * s2 - 0.05, 2 * s2 - 0.05, hf)); core.apply_translation((mx, my, z0 + hf / 2))
+    out.append(color(core, (176, 112, 76)))
+    zt = z0 + hf
+    out.append(_box(2 * s2 + 0.5, 2 * s2 + 0.5, 0.35, mx, my, zt + 0.17, 0, (230, 222, 206)))
+    for cx_ in (-1, 0, 1):
+        for sx, sy in ((cx_, -1), (cx_, 1), (-1, cx_), (1, cx_)):
+            out.append(_box(0.45, 0.45, 0.6, mx + sx * (s2 + 0.1), my + sy * (s2 + 0.1), zt + 0.65, 0, (230, 222, 206)))
+    out.append(_box(2 * s2 * 0.6, 2 * s2 * 0.6, 3.0, mx, my, zt + 1.85, 0, (180, 116, 80)))
+    for side_ in range(4):
+        ar = trimesh.creation.box(extents=(0.7, 0.1, 1.5)); ar.apply_translation((0, -s2 * 0.6 - 0.02, 0))
+        ar.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2 * side_, (0, 0, 1))); ar.apply_translation((mx, my, zt + 1.9))
+        out.append(color(ar, (60, 46, 40)))
+    roof = trimesh.creation.cone(radius=s2 * 0.75, height=2.0, sections=4)
+    roof.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 4, (0, 0, 1))); roof.apply_translation((mx, my, zt + 3.35))
+    rod = trimesh.creation.cylinder(radius=0.05, height=1.2, sections=6); rod.apply_translation((mx, my, zt + 5.9))
+    out += [color(roof, (52, 140, 84)), color(rod, (200, 170, 60))]
+    # portail en pierre sculptée sur le plus long côté
+    ext = list(p.exterior.coords)
+    a, e = max(zip(ext[:-1], ext[1:]), key=lambda ab: math.dist(*ab))
+    Ln = math.dist(a, e); ux, uy = (e[0] - a[0]) / Ln, (e[1] - a[1]) / Ln
+    nx, ny = uy, -ux
+    mxp, myp = (a[0] + e[0]) / 2, (a[1] + e[1]) / 2
+    if Point(mxp + nx * 0.6, myp + ny * 0.6).within(p):
+        nx, ny = -nx, -ny
+    ang = math.atan2(uy, ux)
+    out.append(_box(3.6, 0.3, 4.6, mxp + nx * 0.1, myp + ny * 0.1, base + 0.4 + 2.3, ang, (214, 196, 160)))
+    out.append(_box(1.8, 0.34, 3.0, mxp + nx * 0.12, myp + ny * 0.12, base + 0.4 + 1.5, ang, (150, 100, 56)))
+    return out, tex_parts
+
+
+def ruins(zone, rnd):
+    """vestiges romains (Néapolis) : murets de pierre arasés à hauteurs variables, sols de mosaïque"""
+    out, mosaics = [], []
+    x0_, y0_, x1_, y1_ = zone.bounds
+    step = 7.0
+    for gx in np.arange(x0_, x1_, step):
+        for gy in np.arange(y0_, y1_, step):
+            cell = box(gx, gy, gx + step, gy + step)
+            if not zone.contains(cell.centroid):
+                continue
+            for (ax, ay), (bx, by) in (((gx, gy), (gx + step, gy)), ((gx, gy), (gx, gy + step))):
+                if rnd.random() < 0.55:
+                    t0, t1 = sorted((rnd.uniform(0, 0.4), rnd.uniform(0.6, 1)))
+                    seg = LineString([(ax + (bx - ax) * t0, ay + (by - ay) * t0), (ax + (bx - ax) * t1, ay + (by - ay) * t1)])
+                    pg = seg.buffer(0.32, cap_style=2).intersection(zone)
+                    if pg.geom_type == "Polygon" and pg.area > 0.3:
+                        out.append(vertical(pg, rnd.uniform(0.25, 1.6), rnd.choice([(196, 176, 134), (184, 162, 120), (206, 190, 150)]), extra=0.2))
+            if rnd.random() < 0.18:
+                mosaics.append(cell.buffer(-0.6))
+    return out, mosaics
+
+
+def landmark(lm, rnd):
+    """fontaine, monument/statue, tour : modèles génériques posés à la position exacte d'OpenStreetMap"""
+    x, y = lm["x"], lm["y"]
+    z = float(H(x, y))
+    out = []
+    if lm["kind"] == "fontaine":
+        basin = trimesh.creation.cylinder(radius=3.0, height=0.6, sections=24); basin.apply_translation((x, y, z + 0.3))
+        water = trimesh.creation.cylinder(radius=2.7, height=0.05, sections=24); water.apply_translation((x, y, z + 0.55))
+        col_ = trimesh.creation.cylinder(radius=0.35, height=1.6, sections=10); col_.apply_translation((x, y, z + 1.1))
+        bowl = trimesh.creation.cylinder(radius=1.0, height=0.25, sections=16); bowl.apply_translation((x, y, z + 1.9))
+        out += [color(basin, (232, 226, 212)), color(water, (70, 160, 200)), color(col_, (232, 226, 212)), color(bowl, (52, 120, 170))]
+        for k in range(16):           # carreaux de céramique autour du bassin
+            a = 2 * math.pi * k / 16
+            t_ = _box(1.1, 0.06, 0.4, x + math.cos(a) * 3.02, y + math.sin(a) * 3.02, z + 0.3, a + math.pi / 2,
+                      (34, 100, 176) if k % 2 else (226, 186, 60))
+            out.append(t_)
+    elif lm["kind"] == "monument":
+        h_ = lm.get("h") or 5.0
+        out.append(_box(2.6, 2.6, 0.5, x, y, z + 0.25, 0, (210, 204, 190)))
+        out.append(_box(1.6, 1.6, 1.6, x, y, z + 1.3, 0, (226, 220, 204)))
+        st = trimesh.creation.cone(radius=0.6, height=max(2.0, h_ - 2.1), sections=8); st.apply_translation((x, y, z + 2.1))
+        out.append(color(st, (120, 112, 100)))
+    elif lm["kind"] == "arc":            # arc monumental : deux piliers et un arc en pierre claire
+        for sx in (-1, 1):
+            out.append(_box(1.6, 1.6, 7.0, x + sx * 3.4, y, z + 3.5, 0, (226, 214, 188)))
+        for k in range(9):
+            a = math.pi * k / 8
+            out.append(_box(1.0, 1.6, 0.9, x - math.cos(a) * 3.4, y, z + 7.0 + math.sin(a) * 2.2, a + math.pi / 2, (226, 214, 188)))
+        out.append(_box(9.0, 1.8, 0.8, x, y, z + 9.6, 0, (214, 200, 170)))
+    elif lm["kind"] == "tour":
+        h_ = lm.get("h") or (24.0 if lm.get("sous") == "lighthouse" else 18.0)
+        sh = trimesh.creation.cylinder(radius=1.8 if lm.get("sous") != "water_tower" else 1.2, height=h_, sections=16)
+        sh.apply_translation((x, y, z + h_ / 2)); out.append(color(sh, (236, 232, 222)))
+        if lm.get("sous") == "water_tower":
+            tk = trimesh.creation.cylinder(radius=5.0, height=5.0, sections=20); tk.apply_translation((x, y, z + h_ + 2.5))
+            out.append(color(tk, (220, 214, 200)))
+        else:
+            tp = trimesh.creation.cone(radius=2.2, height=2.5, sections=16); tp.apply_translation((x, y, z + h_))
+            out.append(color(tp, (190, 60, 50) if lm.get("sous") == "lighthouse" else (46, 120, 80)))
+    return out
+
+
+def street_object(o, x, y, rnd, road_dir, facade):
+    """modèle simple d'un objet urbain réel (position Mapillary). road_dir : (ux, uy, distance) de la rue la plus proche."""
+    z = float(H(x, y))
+    ux, uy, rd = road_dir
+    nx, ny = -uy, ux  # perpendiculaire à la rue
+    ang = math.degrees(math.atan2(uy, ux))
+    GRIS, BLANC = (120, 124, 128), (235, 235, 230)
+    parts = []
+
+    def box(ex, ey, ez, cx, cy, cz, col, rot=ang):
+        b = trimesh.creation.box(extents=(ex, ey, ez))
+        b.apply_transform(trimesh.transformations.rotation_matrix(math.radians(rot), (0, 0, 1)))
+        b.apply_translation((cx, cy, z + cz))
+        parts.append(color(b, col))
+
+    def pole(h, r=0.07, col=GRIS, dx=0.0, dy=0.0):
+        c = trimesh.creation.cylinder(radius=r, height=h, sections=6)
+        c.apply_translation((x + dx, y + dy, z + h / 2))
+        parts.append(color(c, col))
+
+    # côté rue : signe du vecteur perpendiculaire qui pointe vers la chaussée
+    side = 1.0
+    if rd is not None and rd > 0:
+        side = -1.0 if (rd < 0) else 1.0
+    if o == "object--street-light":
+        pole(8.5, 0.09)
+        box(1.8, 0.12, 0.12, x + nx * 0.9 * side, y + ny * 0.9 * side, 8.4, GRIS, ang + 90)
+        box(0.6, 0.3, 0.15, x + nx * 1.8 * side, y + ny * 1.8 * side, 8.3, (250, 245, 220), ang + 90)
+    elif o == "object--support--utility-pole":
+        pole(7.5, 0.13, (150, 150, 145))
+        box(1.4, 0.1, 0.1, x, y, 7.1, (150, 150, 145), ang + 90)
+    elif o.startswith("object--traffic-light"):
+        pole(3.4, 0.07)
+        box(0.3, 0.3, 0.9, x, y, 3.6, (30, 32, 34))
+        for k, c in enumerate([(200, 40, 30), (230, 170, 30), (40, 170, 70)]):
+            box(0.18, 0.05, 0.18, x + math.cos(math.radians(ang)) * 0.16, y + math.sin(math.radians(ang)) * 0.16, 3.85 - k * 0.26, c)
+    elif o.split("--")[0] in ("regulatory", "warning", "information", "complementary"):
+        pole(2.6, 0.04)
+        kind = o.split("--")[0]
+        if kind == "regulatory":
+            d = trimesh.creation.cylinder(radius=0.32, height=0.04, sections=20)
+            d.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, (math.cos(math.radians(ang + 90)), math.sin(math.radians(ang + 90)), 0)))
+            d.apply_translation((x, y, z + 2.5)); parts.append(color(d, (200, 30, 35)))
+            box(0.46, 0.05, 0.46, x, y, 2.5, BLANC, ang + 90)  # fond blanc derrière le disque, face à la circulation
+        elif kind == "warning":
+            t = trimesh.creation.cylinder(radius=0.4, height=0.04, sections=3)
+            t.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, (math.cos(math.radians(ang + 90)), math.sin(math.radians(ang + 90)), 0)))
+            t.apply_translation((x, y, z + 2.5)); parts.append(color(t, (210, 40, 35)))
+        else:
+            box(0.6, 0.04, 0.6, x, y, 2.45, (30, 80, 170), ang + 90)
+    elif o == "object--bench":
+        box(1.6, 0.45, 0.08, x, y, 0.45, (130, 95, 60)); box(1.6, 0.06, 0.4, x - nx * 0.2, y - ny * 0.2, 0.7, (130, 95, 60))
+        box(0.08, 0.4, 0.45, x, y, 0.22, GRIS)
+    elif o == "object--trash-can":
+        c = trimesh.creation.cylinder(radius=0.3, height=0.9, sections=10); c.apply_translation((x, y, z + 0.45)); parts.append(color(c, (60, 110, 70)))
+    elif o == "object--fire-hydrant":
+        c = trimesh.creation.cylinder(radius=0.15, height=0.7, sections=8); c.apply_translation((x, y, z + 0.35)); parts.append(color(c, (190, 40, 35)))
+    elif o == "object--support--pole":
+        pole(3.0, 0.05)
+    elif o == "object--sign--store" and facade is not None:
+        (fx, fy), (fnx, fny), fang = facade
+        zz = float(H(fx, fy))
+        b = trimesh.creation.box(extents=(rnd.uniform(2.2, 4.0), 0.18, 0.75))
+        b.apply_transform(trimesh.transformations.rotation_matrix(math.radians(fang), (0, 0, 1)))
+        b.apply_translation((fx + fnx * 0.12, fy + fny * 0.12, zz + 3.0))
+        parts.append(color(b, rnd.choice([(200, 40, 40), (30, 110, 60), (25, 80, 160), (230, 190, 40), (240, 240, 235), (40, 40, 45)])))
+    elif o == "marking--discrete--crosswalk-zebra" and rd is not None:
+        for k in range(-3, 4):  # bandes blanches parallèles à la rue, réparties en travers
+            box(2.6, 0.5, 0.03, x + nx * k * 1.0, y + ny * k * 1.0, 0.1, (238, 238, 232))
+    return parts
 
 
 def build_tile(args):
@@ -358,6 +1284,7 @@ def build_tile(args):
 def _build_tile(args):
     i, j, outdir = args
     W = G["W"]
+    PROPS.clear()
     rnd = random.Random(i * 100003 + j)
     x0, y0 = i * S, j * S
     T = box(x0, y0, x0 + S, y0 + S)
@@ -421,6 +1348,55 @@ def _build_tile(args):
             layers_poly[name] = layers_poly[name].union(g) if name in layers_poly else g
             used = P(used.union(g))
 
+    # corniche : promenade dallée côté mer le long des rues qui longent la plage
+    corniche_lines = []
+    if not sea.is_empty:
+        oc = W["ocean"]
+        for g, cls in road_lines:
+            if cls not in URBAN_ROADS:
+                continue
+            gt = g.intersection(TB)
+            for part in getattr(gt, "geoms", [gt]):
+                if part.geom_type != "LineString" or part.length < 25:
+                    continue
+                mid = part.interpolate(0.5, normalized=True)
+                dmer = oc.distance(mid)
+                if dmer > 175:
+                    continue
+                # front de mer : aucun bâtiment entre la rue et la mer (la plage peut être large)
+                npt = nearest_points(oc, mid)[0]
+                vue = LineString([(mid.x, mid.y), npt.coords[0]])
+                if not bld_near.is_empty and vue.intersects(bld_near):
+                    continue
+                pa_, pb_ = part.interpolate(0.4, normalized=True), part.interpolate(0.6, normalized=True)
+                du = math.hypot(pb_.x - pa_.x, pb_.y - pa_.y) or 1
+                dv = math.hypot(npt.x - mid.x, npt.y - mid.y) or 1
+                if abs((pb_.x - pa_.x) * (npt.x - mid.x) + (pb_.y - pa_.y) * (npt.y - mid.y)) / (du * dv) > 0.6:
+                    continue                      # rue qui descend vers la mer : pas une corniche
+                w_ = ROAD_W.get(cls, 6)
+                a_, b_ = part.interpolate(0.45, normalized=True), part.interpolate(0.55, normalized=True)
+                L_ = math.hypot(b_.x - a_.x, b_.y - a_.y) or 1
+                nx_, ny_ = -(b_.y - a_.y) / L_, (b_.x - a_.x) / L_
+                sd = 1 if oc.distance(Point(mid.x + nx_ * 6, mid.y + ny_ * 6)) < oc.distance(Point(mid.x - nx_ * 6, mid.y - ny_ * 6)) else -1
+                try:
+                    inner_ = part.offset_curve(sd * (w_ / 2))
+                    outer_ = part.offset_curve(sd * (w_ / 2 + 9))
+                except Exception:
+                    continue
+                strip = part.buffer(w_ / 2 + 9, cap_style=2).difference(part.buffer(w_ / 2, cap_style=2))
+                keep_ = [g2 for g2 in getattr(strip, "geoms", [strip]) if g2.geom_type == "Polygon"
+                         and oc.distance(g2.representative_point()) < oc.distance(mid)]
+                if keep_:
+                    take("Corniche", unary_union(keep_).difference(bld_near.buffer(1) if not bld_near.is_empty else Polygon()))
+                    corniche_lines.append((part, w_, sd))
+    nea = Point(*NEAPOLIS).buffer(NEAPOLIS_R)
+    ruin_zone = Polygon()
+    if nea.intersects(T):
+        big_roads = unary_union([g.buffer(ROAD_W.get(c, 4) / 2 + 2) for g, c in road_lines
+                                 if c not in ("service", "footway", "path", "pedestrian", "track", "steps", "cycleway")] or [Polygon()])
+        ruin_zone = P(nea.intersection(T).intersection(land).difference(big_roads)
+                      .difference(bld_near.buffer(3) if not bld_near.is_empty else Polygon()))
+        take("Ruines", ruin_zone)
     sw = unary_union(sidew).difference(all_roads) if sidew else Polygon()
     take("Trottoirs", sw.intersection(bld_near.buffer(30)) if not bld_near.is_empty else Polygon())
     bch = [W["beach"][k] for k in q(G["beach_tree"], TB)]
@@ -443,12 +1419,21 @@ def _build_tile(args):
     for name, g in layers_poly.items():
         L[name] = color(nappe(g, 0.05 if name != "Trottoirs" else 0.14), COL[name])
     L["Routes"] = color(nappe(road_u, 0.06), COL["Routes"])
+    med = Point(*MEDINA).buffer(MEDINA_R)
+    if med.intersects(T) and not road_u.is_empty:
+        L["Paves_medina"] = color(nappe(P(road_u.intersection(med)), 0.075), COL["Paves_medina"])
     L["Pistes"] = color(nappe(track_u, 0.04), COL["Pistes"])
     L["Voie_ferree"] = color(nappe(rail_u, 0.08), COL["Voie_ferree"])
     # le lit et l'eau débordent de 1,5 m sous les berges : aucune fente au bord
     L["Eau"] = color(nappe(P(water_u.buffer(1.5).intersection(land)), -0.35), COL["Eau"])
     L["Lit_oued_sec"] = color(nappe(P(dry_u.buffer(1.5).intersection(land).difference(all_roads)), -1.6), COL["Lit_oued_sec"])
     L["Piscines"] = color(nappe(pool_u, 0.1), COL["Piscines"])
+    # bord de mer : eau peu profonde turquoise et ligne d'écume le long de la plage
+    if not sea.is_empty:
+        sea_t = P(W["ocean"].intersection(T))
+        if not sea_t.is_empty:
+            L["Littoral"] = color(nappe(P(sea_t.intersection(land.buffer(38)).difference(land)), -0.66), (64, 176, 182))
+            L["Ecume"] = color(nappe(P(sea_t.intersection(land.buffer(3.0)).difference(land)), -0.6), (250, 250, 248))
     # berges de l'oued : petit talus vertical pour que le lit paraisse encaissé
     if not dry_u.is_empty:
         bank = dry_u.buffer(0.6).difference(dry_u).intersection(land).difference(all_roads)
@@ -456,18 +1441,53 @@ def _build_tile(args):
               if g.geom_type == "Polygon" and g.area > 0.3]
         L["Berges_oued"] = trimesh.util.concatenate(bm) if bm else None
 
+    # --- bordures de trottoir peintes en rouge et blanc le long des grandes avenues (comme aux ronds-points de Nabeul)
+    main_ = [g.buffer(ROAD_W.get(c, 8) / 2, cap_style=1, join_style=1) for g, c in road_lines if c in ("trunk", "primary", "secondary")]
+    minor_ = [g.buffer(ROAD_W.get(c, 4) / 2 + 0.3, cap_style=1, join_style=1) for g, c in road_lines if c not in ("trunk", "primary", "secondary")]
+    curbs_r, curbs_w = [], []
+    if main_:
+        mu = unary_union(main_)
+        edge = mu.boundary
+        if minor_:
+            edge = edge.difference(unary_union(minor_))
+        edge = edge.intersection(T).difference(bld_near.buffer(0.5) if not bld_near.is_empty else Polygon())
+        for ln in getattr(edge, "geoms", [edge]):
+            if ln.geom_type != "LineString" or ln.length < 2:
+                continue
+            n_ = int(ln.length // 1.0)
+            for i_ in range(n_):
+                seg = shapely.ops.substring(ln, i_ * 1.0, (i_ + 1) * 1.0)
+                pg = seg.buffer(0.14, cap_style=2)
+                if pg.is_empty or pg.geom_type != "Polygon":
+                    continue
+                (curbs_r if i_ % 2 else curbs_w).append(vertical(pg, 0.18, (200, 40, 40) if i_ % 2 else (246, 246, 242), extra=0.1))
+    L["Mobilier_bordures"] = trimesh.util.concatenate(curbs_r + curbs_w) if (curbs_r or curbs_w) else None
+
     # --- bâtiments, portes, fenêtres, murs de villa
-    bk, be, doors, villa, foots = [], [], [], [], []
+    bk, be, doors, villa, foots, mos = [], [], [], [], [], []
+    roofs, monuments = [], []
     for k, p, b in blds:
         xs, ys = np.array(p.exterior.coords).T
         hz = H(xs, ys)
         base = float(hz.min()) - 0.4
         h = b["h"] + float(hz.max() - hz.min()) + 0.4
-        wall = (248, 246, 240) if b["cls"] in ("mosque", "religious") else rnd.choice(WALLS)
+        mosque = b["cls"] in ("mosque", "religious")
+        wall = (250, 248, 242) if mosque else rnd.choice(WALLS)
         try:
-            m = prism(p, base, h, wall)
+            fac = None if mosque else {"floors": max(1, int(round(b["h"] / STOREY))), "style": b.get("style", 0), "shop": b.get("shop", False)}
+            m = prism(p, base, h, wall, floor0=None if mosque else base + 0.4, facade=fac)
         except Exception:
             continue
+        if mosque and b.get("name") == "الجامع الكبير":
+            parts_, texp = grande_mosquee(p, base, h, rnd)
+            mos.extend(parts_); monuments.extend(texp)
+        elif mosque and "عاشور" in (b.get("name") or ""):
+            parts_, texp = sidi_achour(p, base, h, rnd)
+            mos.extend(parts_); monuments.extend(texp)
+        elif mosque:
+            mos.extend(mosque_parts(p, base, h, rnd, b))
+        else:
+            roofs.extend(roof_equipment(p, base + h, int(round(b["h"] / STOREY)), rnd))
         (bk if b["known"] else be).append(m)
         foots.append([[round(a, 1), round(c, 1)] for a, c in p.exterior.coords[:-1]])
         # façade côté rue
@@ -495,13 +1515,9 @@ def _build_tile(args):
         if Point(mx + nx * 0.5, my + ny * 0.5).within(p):
             nx, ny = -nx, -ny
         ang = math.degrees(math.atan2(uy, ux))
-        floors = max(1, int(round(b["h"] / 3.2)))
         zf = float(H(mx, my))
-        items = [(0.0, 2.3, 1.3, 0.0)] + [(3.2 * fl + 1.0, 1.3, 1.1, off) for fl in range(1, floors)
-                                           for off in ((-Ln / 4, Ln / 4) if Ln > 8 else (0.0,))]
-        if Ln > 8:
-            items += [(1.0, 1.3, 1.1, -Ln / 4), (1.0, 1.3, 1.1, Ln / 4)]
-        for zz, hh, ww, off in items:
+        # seule la porte est en volume ; les fenêtres sont dessinées par le shader du jeu (web/js/materials.js)
+        for zz, hh, ww, off in [(0.0, 2.3, 1.3, 0.0)]:
             d = trimesh.creation.box(extents=(ww, 0.2, hh))
             d.apply_transform(trimesh.transformations.rotation_matrix(math.radians(ang), (0, 0, 1)))
             d.apply_translation((mx + nx * 0.06 + ux * off, my + ny * 0.06 + uy * off, zf + zz + hh / 2))
@@ -528,6 +1544,18 @@ def _build_tile(args):
     L["Batiments_hauteur_estimee"] = trimesh.util.concatenate(be) if be else None
     L["Portes_fenetres_bleues"] = color(trimesh.util.concatenate(doors), COL["Portes_fenetres_bleues"]) if doors else None
     L["Villas_murs_jardins"] = trimesh.util.concatenate(villa) if villa else None
+    for lm in W.get("landmarks", []):
+        if x0 <= lm["x"] < x0 + S and y0 <= lm["y"] < y0 + S:
+            mos.extend(landmark(lm, rnd))
+            foots.append([[round(lm["x"] + 2.5 * math.cos(t), 1), round(lm["y"] + 2.5 * math.sin(t), 1)] for t in np.linspace(0, 2 * math.pi, 10, endpoint=False)])
+    for key, mx_, my_, m_ in W.get("monuments", []):
+        if x0 <= mx_ < x0 + S and y0 <= my_ < y0 + S and key == "jarre":
+            mos.extend(jarre(mx_, my_, float(m_.get("hauteur_m", 9))))
+            foots.append([[round(mx_ + 3.3 * math.cos(t), 1), round(my_ + 3.3 * math.sin(t), 1)] for t in np.linspace(0, 2 * math.pi, 12, endpoint=False)])
+    L["Mosquees"] = trimesh.util.concatenate(mos) if mos else None
+    L["Equipements_toits"] = trimesh.util.concatenate(roofs) if roofs else None
+    for n_, m_ in enumerate(monuments):
+        L[f"Monument_{n_}"] = m_
 
     # --- murs et clôtures réels (Overture)
     wm = []
@@ -543,6 +1571,39 @@ def _build_tile(args):
                 foots.append([[round(a, 1), round(c, 1)] for a, c in pp.exterior.coords[:-1]])
     L["Murs_reels"] = trimesh.util.concatenate(wm) if wm else None
 
+    # --- mobilier urbain réel (Mapillary)
+    furn = []
+    for x, y, o in W["street"]:
+        if not (x0 <= x < x0 + S and y0 <= y < y0 + S):
+            continue
+        p = Point(x, y)
+        rl = W["roads"][G["main_road_idx"][G["main_road_tree"].nearest(p)]][0]
+        d0 = rl.project(p)
+        a_, b_ = rl.interpolate(max(0, d0 - 1)), rl.interpolate(min(rl.length, d0 + 1))
+        L_ = math.hypot(b_.x - a_.x, b_.y - a_.y) or 1
+        ux, uy = (b_.x - a_.x) / L_, (b_.y - a_.y) / L_
+        rp = rl.interpolate(d0)
+        if o.startswith("marking--"):
+            x, y = rp.x, rp.y  # le marquage est sur la chaussée
+        side = (-(uy) * (rp.x - x) + ux * (rp.y - y))  # >0 si la rue est à gauche de l'objet
+        facade = None
+        if o == "object--sign--store":
+            near = [k for k in q(G["bld_tree"], p.buffer(15))]
+            if near:
+                bp = min((W["buildings"][k]["poly"] for k in near), key=lambda g: g.distance(p))
+                ext = list(bp.exterior.coords)
+                best = min(zip(ext[:-1], ext[1:]), key=lambda ab: LineString(ab).distance(p))
+                (ax, ay), (bx, by) = best
+                Lb = math.dist(best[0], best[1]) or 1
+                fux, fuy = (bx - ax) / Lb, (by - ay) / Lb
+                fp = LineString(best).interpolate(LineString(best).project(p))
+                fnx, fny = fuy, -fux
+                if Point(fp.x + fnx * 0.5, fp.y + fny * 0.5).within(bp):
+                    fnx, fny = -fnx, -fny
+                facade = ((fp.x, fp.y), (fnx, fny), math.degrees(math.atan2(fuy, fux)))
+        furn += street_object(o, x, y, rnd, (ux, uy, 1.0 if side >= 0 else -1.0), facade)
+    L["Mobilier_urbain"] = trimesh.util.concatenate(furn) if furn else None
+
     # --- végétation : palmiers des avenues, parcs, forêts, garrigue, vergers (oliviers)
     veg = []
     for g, cls in road_lines:
@@ -551,12 +1612,55 @@ def _build_tile(args):
             for part in getattr(g2, "geoms", [g2]):
                 if part.geom_type != "LineString":
                     continue
+                # palmiers seulement sur un vrai terre-plein central : entre deux chaussées parallèles (avenue à double sens)
+                others = [o for o, c2 in road_lines if c2 == cls and o is not g]
                 for dd in np.arange(11, part.length, 22):
                     pt = part.interpolate(dd)
-                    off = ROAD_W.get(cls, 8) / 2 + 1.0
-                    # palmier sur le terre-plein central des grandes avenues, sinon sur le trottoir
-                    if land.contains(pt) and not bld_near.buffer(1).contains(pt) and not water_u.contains(pt):
-                        veg += tree_mesh(rnd, pt.x, pt.y, "palm")
+                    best = None
+                    for o in others:
+                        d_ = o.distance(pt)
+                        if 6 < d_ < 30 and (best is None or d_ < best[0]):
+                            best = (d_, o)
+                    if not best:
+                        continue
+                    q_ = best[1].interpolate(best[1].project(pt))
+                    mid = Point((pt.x + q_.x) / 2, (pt.y + q_.y) / 2)
+                    if land.contains(mid) and not all_roads.contains(mid) and not bld_near.buffer(1).contains(mid) \
+                            and not water_u.contains(mid):
+                        veg += tree_mesh(rnd, mid.x, mid.y, "araucaria" if rnd.random() < 0.2 else "palm")
+
+        if cls in ("primary", "secondary", "trunk", "tertiary"):                 # ficus taillés en voûte continue, troncs chaulés
+            g2 = g.intersection(T)
+            spacing = 7.0 if cls != "tertiary" else 10.0
+            for part in getattr(g2, "geoms", [g2]):
+                if part.geom_type != "LineString" or part.length < 20:
+                    continue
+                for dd in np.arange(4, part.length - 2, spacing):
+                    if cls == "tertiary" and rnd.random() > 0.6:
+                        continue
+                    pa, pb = part.interpolate(max(0, dd - 1)), part.interpolate(min(part.length, dd + 1))
+                    L_ = math.hypot(pb.x - pa.x, pb.y - pa.y) or 1
+                    for sd in (-1, 1):
+                        off = sd * (ROAD_W.get(cls, 6) / 2 + 1.3)
+                        pt = Point((pa.x + pb.x) / 2 - (pb.y - pa.y) / L_ * off, (pa.y + pb.y) / 2 + (pb.x - pa.x) / L_ * off)
+                        if land.contains(pt) and not bld_near.buffer(1.8).contains(pt) and not all_roads.contains(pt) \
+                                and not water_u.contains(pt) and not dry_u.contains(pt) and Point(*NEAPOLIS).distance(pt) > NEAPOLIS_R:
+                            veg += tree_mesh(rnd, pt.x, pt.y, "ficus")
+        if cls in ("residential",):                                              # ficus d'alignement, au bord du trottoir
+            g2 = g.intersection(T)
+            for part in getattr(g2, "geoms", [g2]):
+                if part.geom_type != "LineString" or part.length < 30:
+                    continue
+                for dd in np.arange(13, part.length - 5, 27):
+                    if rnd.random() > 0.35:
+                        continue
+                    pa, pb = part.interpolate(dd - 1), part.interpolate(dd + 1)
+                    L_ = math.hypot(pb.x - pa.x, pb.y - pa.y) or 1
+                    sd = rnd.choice((-1, 1)) * (ROAD_W.get(cls, 6) / 2 + 1.2)
+                    pt = Point((pa.x + pb.x) / 2 - (pb.y - pa.y) / L_ * sd, (pa.y + pb.y) / 2 + (pb.x - pa.x) / L_ * sd)
+                    if land.contains(pt) and not bld_near.buffer(1.5).contains(pt) and not all_roads.contains(pt) \
+                            and not water_u.contains(pt) and not dry_u.contains(pt):
+                        veg += tree_mesh(rnd, pt.x, pt.y, "street_tree")
 
     def scatter(geom, per_m2, cap, kind):
         n = min(cap, int(geom.area * per_m2))
@@ -571,6 +1675,7 @@ def _build_tile(args):
 
     if "Parcs" in layers_poly:
         scatter(layers_poly["Parcs"], 1 / 250, 120, "tree")
+        scatter(layers_poly["Parcs"], 1 / 2500, 12, "araucaria")
     if not dry_u.is_empty:  # touffes et lauriers-roses dans le lit sec
         scatter(dry_u.buffer(-3), 1 / 180, 150, "bush_lit")
     if "Foret" in layers_poly:
@@ -580,6 +1685,114 @@ def _build_tile(args):
     if "Vergers" in layers_poly:
         scatter(layers_poly["Vergers"], 1 / 64, 600, "olive")
     L["Vegetation"] = trimesh.util.concatenate(veg) if veg else None
+
+    # --- corniche : muret blanc coiffé de carreaux verts côté mer, plots rouges et blancs côté route, grands lampadaires
+    cor = []
+    for part, w_, sd in corniche_lines:
+        try:
+            outer_ = part.offset_curve(sd * (w_ / 2 + 8.6)).intersection(T)
+            edge_ = part.offset_curve(sd * (w_ / 2 + 0.5)).intersection(T)
+        except Exception:
+            continue
+        for ln in getattr(outer_, "geoms", [outer_]):
+            if ln.geom_type != "LineString":
+                continue
+            for d0 in np.arange(0, ln.length - 0.5, 3.0):
+                seg = shapely.ops.substring(ln, d0, min(ln.length, d0 + 3.0))
+                pg = seg.buffer(0.28, cap_style=2)
+                if pg.geom_type != "Polygon" or bld_near.contains(pg.centroid) or not land.contains(pg.centroid):
+                    continue
+                cor.append(vertical(pg, 0.62, (246, 246, 242), extra=0.2))
+                zt = float(np.max(H(*[np.array(v) for v in pg.exterior.coords.xy]))) + 0.62
+                cap = trimesh.creation.extrude_polygon(seg.buffer(0.36, cap_style=2), 0.12)
+                cap.apply_translation((0, 0, zt))
+                cor.append(color(cap, (40, 150, 120)))
+        for ln in getattr(edge_, "geoms", [edge_]):
+            if ln.geom_type != "LineString":
+                continue
+            for n_, d0 in enumerate(np.arange(1.0, ln.length, 2.6)):
+                pt = ln.interpolate(d0)
+                if all_roads.contains(pt) and road_u.distance(pt) == 0 and not land.contains(pt):
+                    continue
+                zz = float(H(pt.x, pt.y))
+                pl = trimesh.creation.cone(radius=0.16, height=0.5, sections=8); pl.apply_translation((pt.x, pt.y, zz + 0.05))
+                cor.append(color(pl, (210, 40, 40) if n_ % 2 else (246, 246, 242)))
+            for d0 in np.arange(12.0, ln.length, 30.0):
+                pa, pb = ln.interpolate(max(0, d0 - 1)), ln.interpolate(min(ln.length, d0 + 1))
+                cor.extend(lamp_double(ln.interpolate(d0).x, ln.interpolate(d0).y, math.atan2(pb.y - pa.y, pb.x - pa.x)))
+    L["Mobilier_corniche"] = trimesh.util.concatenate(cor) if cor else None
+
+    # --- souk : étals et bâches le long des rues de la médina
+    souk = []
+    if med.intersects(T):
+        for g, cls in road_lines:
+            gt = g.intersection(med).intersection(T)
+            for part in getattr(gt, "geoms", [gt]):
+                if part.geom_type != "LineString" or part.length < 8:
+                    continue
+                w_ = ROAD_W.get(cls, 5)
+                for d0 in np.arange(2.0, part.length - 2, 3.4):
+                    if rnd.random() > 0.55:
+                        continue
+                    pa, pb = part.interpolate(d0 - 0.5), part.interpolate(d0 + 0.5)
+                    L_ = math.hypot(pb.x - pa.x, pb.y - pa.y) or 1
+                    ang = math.atan2(pb.y - pa.y, pb.x - pa.x)
+                    for sd in (-1, 1):
+                        nx_, ny_ = -(pb.y - pa.y) / L_ * sd, (pb.x - pa.x) / L_ * sd
+                        cx_, cy_ = (pa.x + pb.x) / 2 + nx_ * (w_ / 2 + 0.2), (pa.y + pb.y) / 2 + ny_ * (w_ / 2 + 0.2)
+                        if bld_near.contains(Point(cx_, cy_)):
+                            cx_, cy_ = cx_ - nx_ * 1.2, cy_ - ny_ * 1.2
+                        souk.extend(stall(cx_, cy_, ang + (math.pi if sd < 0 else 0), rnd))
+    L["Mobilier_souk"] = trimesh.util.concatenate(souk) if souk else None
+
+    # --- voitures garées le long des rues (beaucoup de taxis jaunes)
+    cars = []
+    for g, cls in road_lines:
+        if cls not in ("primary", "secondary", "tertiary", "residential", "unclassified", "trunk"):
+            continue
+        gt = g.intersection(T)
+        w_ = ROAD_W.get(cls, 5)
+        for part in getattr(gt, "geoms", [gt]):
+            if part.geom_type != "LineString" or part.length < 14:
+                continue
+            for d0 in np.arange(6.0, part.length - 6, 6.2):
+                if rnd.random() > (0.42 if cls != "residential" else 0.3):
+                    continue
+                pa, pb = part.interpolate(d0 - 0.5), part.interpolate(d0 + 0.5)
+                L_ = math.hypot(pb.x - pa.x, pb.y - pa.y) or 1
+                sd = rnd.choice((-1, 1))
+                nx_, ny_ = -(pb.y - pa.y) / L_ * sd, (pb.x - pa.x) / L_ * sd
+                off = w_ / 2 - 1.05
+                cx_, cy_ = (pa.x + pb.x) / 2 + nx_ * off, (pa.y + pb.y) / 2 + ny_ * off
+                pt = Point(cx_, cy_)
+                if med.contains(pt) or bld_near.buffer(0.5).contains(pt) or not road_u.contains(pt):
+                    continue
+                cars.extend(car(cx_, cy_, math.atan2(pb.y - pa.y, pb.x - pa.x), rnd))
+    L["Voitures"] = trimesh.util.concatenate(cars) if cars else None
+
+    # --- sites archéologiques cartographiés dans OpenStreetMap (forme exacte)
+    for rz in W.get("ruines_osm", []):
+        if rz.intersects(T):
+            z_ = P(rz.intersection(T).difference(bld_near.buffer(2) if not bld_near.is_empty else Polygon()))
+            if not z_.is_empty and z_.area > 100:
+                ruin_zone = P(unary_union([ruin_zone, z_]))
+    # --- vestiges de Néapolis
+    if not ruin_zone.is_empty:
+        rw, mosa = ruins(ruin_zone, rnd)
+        L["Ruines_murets"] = trimesh.util.concatenate(rw) if rw else None
+        if mosa:
+            L["Ruines_mosaiques"] = color(nappe(P(unary_union(mosa).intersection(ruin_zone)), 0.09), (176, 112, 84))
+        # entrée du site : pavillon blanc à porche
+        ent = nearest_points(ruin_zone.boundary, all_roads)[0] if not all_roads.is_empty else ruin_zone.representative_point()
+        if T.contains(ent):
+            zz = float(H(ent.x, ent.y))
+            L["Neapolis_entree"] = trimesh.util.concatenate([
+                _box(9, 5, 4.2, ent.x, ent.y, zz + 2.1, 0, (246, 245, 240)),
+                _box(3.2, 5.3, 3.0, ent.x, ent.y, zz + 1.5, 0, (60, 56, 52)),
+                _box(9.4, 5.4, 0.4, ent.x, ent.y, zz + 4.4, 0, (226, 222, 210)),
+                color(trimesh.creation.cylinder(radius=0.05, height=7, sections=6).apply_translation((ent.x + 5.5, ent.y, zz + 3.5)), (200, 200, 200)),
+                _box(0.04, 1.6, 1.0, ent.x + 5.5, ent.y + 0.8, zz + 6.4, 0, (210, 30, 40))])
+            foots.append([[round(ent.x + dx, 1), round(ent.y + dy, 1)] for dx, dy in ((-4.5, -2.5), (4.5, -2.5), (4.5, 2.5), (-4.5, 2.5))])
 
     # --- export glb
     scene = trimesh.Scene()
@@ -592,14 +1805,31 @@ def _build_tile(args):
         scene.add_geometry(m, node_name=name, geom_name=name)
         nfaces += len(m.faces)
     tid = f"t_{i}_{j}"
-    scene.export(os.path.join(outdir, "tiles", tid + ".glb"))
+    scene.export(os.path.join(outdir, "tiles", tid + ".glb"), file_type="glb", include_normals=True)
     # relief local de la tuile (51 x 51 points, pas de 10 m) pour poser le personnage
     gxs = x0 + np.arange(0, S + 0.1, GRID)
     gys = y0 + np.arange(0, S + 0.1, GRID)
     GX, GY = np.meshgrid(gxs, gys)
     hm = np.round(H(GX, GY) * 10).astype(int)
+    props_ = {k: [v for v in vs if x0 <= v[0] < x0 + S and y0 <= v[1] < y0 + S] for k, vs in PROPS.items()}
+    # sécurité : aucun arbre ni lampadaire sur la chaussée
+    if not road_u.is_empty:
+        for k in ("palm", "ficus", "tree", "bush", "araucaria", "lamp2"):
+            if props_.get(k):
+                xy_ = np.array([v[:2] for v in props_[k]])
+                ok_ = ~shapely.contains_xy(road_u, xy_[:, 0], xy_[:, 1])
+                props_[k] = [v for v, o in zip(props_[k], ok_) if o]
+    # voies pour la circulation (voitures qui roulent, passants) : axes des rues, simplifiés
+    voies = []
+    for g, cls in road_lines:
+        if cls not in ("primary", "secondary", "tertiary", "residential", "trunk", "unclassified"):
+            continue
+        gt = g.intersection(T)
+        for part in getattr(gt, "geoms", [gt]):
+            if part.geom_type == "LineString" and part.length > 25:
+                voies.append([ROAD_W.get(cls, 5), [[round(x_, 1), round(y_, 1)] for x_, y_ in part.simplify(1.0).coords]])
     json.dump({"id": tid, "x0": x0, "y0": y0, "taille": S, "pas_relief": GRID, "n": len(gxs),
-               "relief_dm": hm.ravel().tolist(), "collisions": foots},
+               "relief_dm": hm.ravel().tolist(), "collisions": foots, "objets": props_, "voies": voies},
               open(os.path.join(outdir, "tiles", tid + ".json"), "w"), separators=(",", ":"))
     return {"id": tid, "i": i, "j": j, "faces": nfaces, "batiments": len(blds),
             "ko": round(os.path.getsize(os.path.join(outdir, "tiles", tid + ".glb")) / 1024)}
@@ -652,6 +1882,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zone", default="nabeul_city", choices=CFG["zones"])
     ap.add_argument("--only", type=int, default=None, help="ne construire que N tuiles autour du départ du héros (test rapide)")
+    ap.add_argument("--centre", default=None, help="avec --only : centre x,y en mètres (par défaut le départ du héros)")
+    ap.add_argument("--tout", action="store_true", help="tout reconstruire, même les tuiles déjà à jour")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     a = ap.parse_args()
     t0 = time.time()
@@ -709,22 +1941,59 @@ def main():
     tiles = [(i, j) for i in range(math.floor(x0 / S), math.floor((x1 - 1e-6) / S) + 1)
              for j in range(math.floor(y0 / S), math.floor((y1 - 1e-6) / S) + 1)]
     if a.only is not None:
-        ci, cj = math.floor(hx / S), math.floor(hy / S)
+        cx_, cy_ = (float(v) for v in a.centre.split(",")) if a.centre else (hx, hy)
+        ci, cj = math.floor(cx_ / S), math.floor(cy_ / S)
         tiles = [(i, j) for i, j in tiles if abs(i - ci) <= a.only and abs(j - cj) <= a.only]
-    print(f"Construction de {len(tiles)} tuiles de {S:.0f} m avec {a.workers} cœurs …", flush=True)
-    res = []
-    jobs = [(i, j, out) for i, j in tiles]
+    # construction incrémentale : une tuile déjà construite avec le même code, les mêmes réglages et les mêmes données
+    # n'est pas refaite (signature enregistrée à côté de chaque tuile). --tout pour tout refaire.
+    import hashlib
+    hs = hashlib.sha1()
+    for f in [os.path.abspath(__file__)] + [os.path.join(ROOT, "config", n) for n in ("world.json", "hauteurs.json", "monuments.json")] \
+            + sorted(os.path.join(ROOT, "web", "assets", "monuments", n) for n in (os.listdir(os.path.join(ROOT, "web", "assets", "monuments"))
+                     if os.path.isdir(os.path.join(ROOT, "web", "assets", "monuments")) else [])):
+        if os.path.exists(f):
+            hs.update(open(f, "rb").read())
+    for n in sorted(os.listdir(raw)):
+        st = os.stat(os.path.join(raw, n)); hs.update(f"{n}:{st.st_size}:{int(st.st_mtime)}".encode())
+    sig = hs.hexdigest()[:16]
+    res, jobs = [], []
+    for i, j in tiles:
+        meta = os.path.join(out, "tiles", f"t_{i}_{j}.meta.json")
+        old = None
+        if not a.tout and os.path.exists(meta) and os.path.exists(meta.replace(".meta.json", ".glb")):
+            try:
+                old = json.load(open(meta, encoding="utf-8"))
+            except Exception:
+                old = None
+        if old and old.get("signature") == sig:
+            res.append(old["tuile"])
+        elif old and old.get("signature") == sig + ":vide":
+            pass
+        else:
+            jobs.append((i, j, out))
+    print(f"{len(tiles)} tuiles de {S:.0f} m : {len(tiles) - len(jobs)} déjà à jour, {len(jobs)} à construire avec {a.workers} cœurs …", flush=True)
+
+    def keep(jb, r):
+        meta = os.path.join(out, "tiles", f"t_{jb[0]}_{jb[1]}.meta.json")
+        if r:
+            json.dump({"signature": sig, "tuile": r}, open(meta, "w", encoding="utf-8"))
+        else:   # tuile vide (mer) : on s'en souvient aussi
+            os.makedirs(os.path.dirname(meta), exist_ok=True)
+            open(meta.replace(".meta.json", ".glb"), "a").close()
+            json.dump({"signature": sig + ":vide"}, open(meta, "w", encoding="utf-8"))
     if a.workers <= 1:
         for n, jb in enumerate(jobs, 1):
             r = build_tile(jb)
+            keep(jb, r)
             if r: res.append(r)
             print(f"\r  {n}/{len(jobs)}", end="", flush=True)
     else:
         with ProcessPoolExecutor(max_workers=a.workers, initializer=init_worker, initargs=(cache,)) as ex:
-            futs = [ex.submit(build_tile, jb) for jb in jobs]
+            futs = {ex.submit(build_tile, jb): jb for jb in jobs}
             for n, f in enumerate(as_completed(futs), 1):
                 try:
                     r = f.result()
+                    keep(futs[f], r)
                     if r: res.append(r)
                 except Exception as e:
                     print(f"\n  [!!] une tuile a échoué : {e}", flush=True)
@@ -747,6 +2016,12 @@ def main():
     }
     json.dump(world, open(os.path.join(out, "world.json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
     print(json.dumps(world["stats"], ensure_ascii=False))
+    if W.get("liste_mosquees"):
+        with open(os.path.join(out, "mosquees.txt"), "w", encoding="utf-8") as f_:
+            f_.write("Mosquées de la carte (envoie une photo de celles que tu veux voir exactement comme en vrai)\n\n")
+            for m_ in sorted(W["liste_mosquees"], key=lambda m: m["nom"]):
+                f_.write(f"- {m_['nom']} — {m_['lat']}, {m_['lon']} — minaret {'exact (OSM)' if m_['minaret_exact'] else 'estimé'} — {m_['source']}\n")
+        print(f"  liste des mosquées : {os.path.join(out, 'mosquees.txt')}")
     print(f"Monde prêt dans {out}\nÉtape suivante : python tools/serve.py puis ouvre http://localhost:8000")
 
 

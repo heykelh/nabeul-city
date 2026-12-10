@@ -1,0 +1,10 @@
+{
+  "_lisezmoi": "Monuments faits sur mesure, placés à des coordonnées précises (lon, lat). Laisser lon/lat à null tant que l'emplacement exact n'est pas confirmé : le monument n'est alors pas posé.",
+  "jarre": {
+    "nom": "Jarre géante en céramique (rond-point)",
+    "lon": 10.7356379,
+    "lat": 36.4512951,
+    "hauteur_m": 9,
+    "source": "OpenStreetMap « الجرة / La Jarre »"
+  }
+}

@@ -5,6 +5,9 @@ set ZONE=%1
 if "%ZONE%"=="" set ZONE=nabeul_city
 python -m pip install -q -r requirements.txt || goto :err
 python pipeline\collect.py --zone %ZONE% || goto :err
+python tools\make_facades.py || goto :err
+python tools\make_monuments.py || goto :err
+python tools\make_props.py || goto :err
 python pipeline\build.py --zone %ZONE% || goto :err
 python tools\serve.py
 goto :eof

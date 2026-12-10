@@ -47,13 +47,25 @@ Ou tout d'un coup : `tools\run_all.bat` (Windows) ou `./tools/run_all.sh` (Mac/L
 |---|---|
 | Z Q S D, W A S D ou flèches | marcher |
 | Maj | courir |
+| Espace | sauter |
+| F / X | coup de poing / coup de pied |
+| E | interagir |
+| C | s'asseoir / se relever |
 | V | mode exploration (28 m/s, pour traverser la ville) |
 | Souris (glisser) / molette | tourner la caméra / zoom |
 | R | revenir au point de départ choisi |
 | M | zoom de la mini-carte |
+| G | qualité graphique : rapide / normale / belle (mémorisée) — « rapide » pour les petits PC |
+| P / N | vraie photo de rue Mapillary la plus proche / photo suivante |
 | Menu en haut à gauche | se téléporter : Oued Souhil, mairie, médina de Nabeul, médina d'Hammamet, Yasmine |
 
 ---
+
+## Satellite, photos de rue et mobilier urbain réels
+
+Avec deux clés gratuites (Esri + Mapillary), le jeu plaque la **vraie photo satellite** sur le sol et les toits,
+place le **mobilier urbain réel** détecté sur les photos de rue (lampadaires, panneaux, feux, bancs, enseignes,
+passages piétons) et affiche la **vraie photo de la rue** (touche P). Guide pas à pas : [`docs/CLES_API.md`](docs/CLES_API.md).
 
 ## Zones
 
@@ -78,7 +90,12 @@ pipeline/build.py     relief lissé, rues, trottoirs, oueds secs, plages, parcs,
         │             bâtiments réels extrudés (portes et fenêtres bleues côté rue, murs de villa),
         │             palmiers, collisions, lieux réels
         │                -> web/world/<zone>/tiles/t_i_j.glb + .json, world.json, minimap.jpg
-web/                  explorateur three.js : charge les tuiles autour du joueur, collisions, relief
+web/                  le jeu (three.js) : tuiles chargées autour du joueur, collisions, relief, ciel physique,
+                      personnage animé, matériaux (web/js/materials.js : textures + fenêtres et volets dessinés
+                      par la carte graphique, étage par étage)
+tools/make_textures.py  textures procédurales (libres de droits) -> web/assets/textures/
+tools/make_monuments.py textures des monuments faits sur mesure (mosquée Sidi Achour) -> web/assets/monuments/
+tools/make_facades.py   bibliothèque de façades "Nabeul" -> web/assets/facades/atlas.jpg (voir docs/FACADES_IA.md)
 tools/serve.py        petit serveur local
 docs/UNREAL.md        importer le monde dans Unreal Engine 5 (+ option Google 3D en direct via Cesium)
 ```
@@ -95,9 +112,12 @@ la couleur des façades (tirée au hasard dans la palette réelle de la ville), 
 ## Feuille de route
 
 - [x] Monde réel en tuiles, explorable à pied dans le navigateur
-- [ ] Unreal Engine 5 : import des tuiles, personnage, matériaux réalistes, éclairage Lumen → [`docs/UNREAL.md`](docs/UNREAL.md)
+- [x] Réalisme v1 : textures, façades à fenêtres et volets bleus, ciel physique, ombres, personnage animé (76 animations)
+- [x] Mosquées réelles (repérées par leur nom) avec coupole et minaret carré tunisien
+- [x] Satellite en direct (Esri) sur sols et toits, mobilier urbain réel et photos de rue (Mapillary)
+- [ ] Unreal Engine 5 (plus tard, avec une carte graphique dédiée) → [`docs/UNREAL.md`](docs/UNREAL.md)
 - [ ] Option décor Google 3D en direct (Cesium for Unreal, conforme aux conditions Google)
-- [ ] Façades détaillées : modules (portes, fenêtres, balcons, auvents) au lieu de simples volumes
+- [ ] Façades v2 : balcons, auvents, réservoirs d'eau et paraboles sur les toits, enseignes des commerces réels
 - [ ] Lit de l'oued plus contrasté (galets, lauriers-roses), mobilier urbain (lampadaires, poubelles, enseignes)
 - [ ] PNJ, voitures, cycle jour/nuit
 - [ ] Systèmes de jeu : quêtes, dialogues, inventaire, combat, infiltration, progression du personnage
@@ -126,3 +146,58 @@ régénère avec les deux commandes du pipeline.
 | La collecte d'une couche échoue | relance `collect.py` : les couches déjà téléchargées sont gardées |
 | `build.py` manque de mémoire | `--workers 2` (moins de cœurs = moins de mémoire) |
 | Page blanche dans le navigateur | ouvre bien `http://localhost:8000` via `tools/serve.py`, pas le fichier `index.html` directement |
+
+## Relief terrain nu (FABDEM)
+
+`collect.py` télécharge aussi FABDEM, le relief Copernicus débarrassé des toits et des arbres (licence CC BY-NC-SA 4.0, usage non commercial). Il lit seulement la tuile utile dans l'archive de l'université de Bristol. Si ça échoue (réseau, archive trop lente), télécharge à la main `N30E010-N40E020_FABDEM_V1-0.zip` sur data.bris.ac.uk (jeu de données FABDEM), extrais `N36E010_FABDEM_V1-0.tif` dans `data/fabdem/`, puis relance `python pipeline/collect.py --zone nabeul_city`. Sans FABDEM, le jeu garde Copernicus lissé.
+
+## Hauteurs par quartier
+
+`config/hauteurs.json` règle le nombre d'étages des bâtiments dont la hauteur est inconnue (presque tous), quartier par quartier. Les valeurs de départ sont des estimations à caler sur des vues aériennes.
+
+## Hauteurs réelles (Open Buildings 2.5D)
+
+`collect.py` lit aussi les hauteurs de bâtiments d'Open Buildings 2.5D Temporal (Google Research, 2023, CC BY 4.0 / ODbL), estimées par IA depuis les images Sentinel-2 à environ 4 m de résolution. Seules les tuiles de Nabeul et Hammamet sont lues (`config/openbuildings_2023.txt`). `build.py` les applique aux bâtiments sans hauteur Overture ; ceux que le modèle ne voit pas gardent les hauteurs par quartier. Lancer seul : `python pipeline/heights.py --zone nabeul_city`.
+
+## Mettre à jour sans tout relancer
+
+| Ce qui a changé | Quoi lancer | Durée |
+|---|---|---|
+| Rien, je veux juste jouer | `tools\jouer.bat` | immédiat |
+| Fichiers du jeu (`web/js/…`), façades, textures | `tools\jouer.bat` puis Ctrl+F5 dans le navigateur | immédiat |
+| `pipeline/build.py` ou `config/*.json` | `tools\maj.bat` | load ~30 s + tuiles à refaire |
+| Nouvelles données, première installation | `tools\run_all.bat` | long |
+
+`build.py` est incrémental : chaque tuile garde une signature (code, réglages, données). Si rien n'a changé, elle n'est pas refaite ; une construction interrompue reprend où elle s'était arrêtée. `--tout` force la reconstruction complète. Pour tester vite autour du départ : `python pipeline/build.py --zone nabeul_city --only 2`.
+
+## Lieux faits d'après les vidéos de Nabeul
+
+- **Corniche** : promenade dallée rose côté mer, muret blanc coiffé de carreaux verts, plots rouges et blancs, grands lampadaires à deux bras (rues du front de mer sans bâtiment entre la rue et la plage).
+- **Médina** : rues pavées, étals du souk avec bâches colorées et vêtements suspendus ; **Grande Mosquée** à coupole verte et minaret en brique.
+- **Néapolis** : murets romains arasés, sols de mosaïque, pavillon d'entrée.
+- **Avenues** : ficus taillés en voûte à troncs chaulés, bordures rouge et blanc, araucarias, voitures garées dont beaucoup de taxis jaunes ; immeubles de bureaux vitrés au centre moderne.
+
+## Graphismes
+
+- **Heure du jour** (touche H) : matin, midi, après-midi, coucher de soleil, nuit ; Maj+H fait passer le temps (1 h de jeu = 2 min).
+  La nuit, des fenêtres et les vitrines s'allument, les lampadaires éclairent la rue.
+- **Post-traitement** (qualités normale et belle, touche G) : occlusion ambiante (GTAO), halo des lumières, étalonnage méditerranéen.
+- **Mer animée** avec reflets du ciel, eau turquoise et écume au bord des plages.
+- **Relief** des façades (fenêtres en creux, volets en saillie) et des sols, calculé par `tools/relief.py`.
+- **Modèles détaillés** (`tools/make_props.py`) : palmiers, ficus, araucarias, arbres, buissons, voitures et taxis, lampadaires,
+  affichés par instanciation avec deux niveaux de détail (près / loin).
+- **Vie** : voitures qui roulent et passants sur les trottoirs autour du joueur (plus nombreux en qualité belle).
+- **Textures photo** (optionnel, une fois, internet requis) : `python tools/get_textures.py` (Poly Haven, CC0).
+
+## Mosquées, minarets et monuments exacts (OpenStreetMap)
+
+`collect.py` (étape 4) récupère dans OpenStreetMap toutes les mosquées cartographiées (forme exacte), les minarets
+(position et hauteur quand elles sont renseignées), les monuments, fontaines, tours, l'Arc de Nabeul, la Jarre et les sites
+archéologiques (forme exacte de Néapolis). La construction écrit la liste des mosquées dans `web/world/<zone>/mosquees.txt` :
+envoie une photo de celles que tu veux voir modélisées exactement comme en vrai.
+
+Caméra : souris vers le bas pour lever les yeux (jusqu'au sommet d'un minaret), molette pour s'approcher.
+
+## Mettre en ligne
+
+Voir `docs/DEPLOIEMENT.md` : le jeu sur Vercel, la carte sur Cloudflare R2, avec `tools/deploy.py`.

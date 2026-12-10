@@ -2,6 +2,11 @@
 // Monde : web/world/<zone>/ (produit par pipeline/build.py). Choix de la zone : index.html?monde=nabeul
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { loadTextures, applyMaterials, U } from "./materials.js";
+import { createAtmosphere } from "./atmosphere.js";
+import { loadProps, addTileProps, dropTileProps, updateLod, updatePropMaterials, initLife, setLanes, updateLife, setPropsQuality } from "./props.js";
+import { satEnabled, satTexture, satCredit } from "./satellite.js";
+import { photosEnabled, togglePhoto, nextPhoto } from "./photos.js";
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -11,13 +16,21 @@ const LOAD_R = 700, DROP_R = 1100, CELL = 20;
 // ---------- monde ----------
 let world = null, base = "";
 for (const z of ZONES) {
-  try { const r = await fetch(`world/${z}/world.json`); if (r.ok) { world = await r.json(); base = `world/${z}/`; break; } } catch (e) {}
+  // la carte peut être hébergée ailleurs (Cloudflare R2 pour la version en ligne) : NC_CONFIG.monde_url
+  const W0 = ((window.NC_CONFIG || {}).monde_url || "world/").replace(/\/?$/, "/");
+  try { const r = await fetch(`${W0}${z}/world.json`); if (r.ok) { world = await r.json(); base = `${W0}${z}/`; break; } } catch (e) {}
 }
 if (!world) {
   $("lmsg").textContent = "Aucun monde trouvé. Lance d'abord : python pipeline/collect.py puis python pipeline/build.py";
   throw new Error("monde introuvable");
 }
 const S = world.taille_tuile_m, TILESET = new Map(world.tuiles.map(t => [t.id, t]));
+const [OLON, OLAT] = world.origine_lon_lat, KC = Math.cos(OLAT * Math.PI / 180);
+const toLonLat = (x, y) => [OLON + x / (111320 * KC), OLAT + y / 110574];
+const toLocal = (lon, lat) => [(lon - OLON) * 111320 * KC, (lat - OLAT) * 110574];
+{ const c = document.createElement("div"); c.className = "card"; c.id = "credits";
+  c.textContent = ["Bâtiments, rues, lieux : Overture Maps, © OpenStreetMap", satCredit(), photosEnabled() ? "Photos et objets : © Mapillary (CC BY-SA)" : "", "Personnage : KayKit"].filter(Boolean).join(" · ");
+  document.body.append(c); }
 $("sub").textContent = `${world.label} · ${world.stats.batiments.toLocaleString("fr")} bâtiments réels · ${world.stats.lieux.toLocaleString("fr")} lieux`;
 for (const [k, p] of Object.entries(world.points_de_depart)) {
   if (!TILESET.has(`t_${Math.floor(p.x / S)}_${Math.floor(p.y / S)}`)) continue;  // zone pas (encore) construite
@@ -26,23 +39,19 @@ for (const [k, p] of Object.entries(world.points_de_depart)) {
 
 // ---------- rendu ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+let quality = Number(localStorage.getItem("nc_qualite") ?? 1);  // 0 = rapide, 1 = normal, 2 = beau
+const applyQuality = () => { renderer.setPixelRatio(Math.min(devicePixelRatio, [0.8, 1.25, 2][quality])); renderer.shadowMap.enabled = quality > 0; };
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.15;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.95;
+applyQuality();
 $("stage").appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x9fc9e8);
-scene.fog = new THREE.Fog(0xbcdcf0, 200, 750);
 const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 3000);
-scene.add(new THREE.HemisphereLight(0xeef7ff, 0xd8c49c, 1.25));
-const sun = new THREE.DirectionalLight(0xfff1d6, 1.9);
-sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -80, right: 80, top: 80, bottom: -80, near: 1, far: 400 });
-sun.shadow.bias = -0.0005;
-scene.add(sun, sun.target);
-const sea = new THREE.Mesh(new THREE.PlaneGeometry(60000, 60000), new THREE.MeshStandardMaterial({ color: 0x2878aa, roughness: 0.35 }));
-sea.rotation.x = -Math.PI / 2; sea.position.y = -0.7; scene.add(sea);
+// ambiance : heure du jour, ciel, soleil, mer animée, occlusion ambiante, halo nocturne (atmosphere.js)
+const atm = createAtmosphere(renderer, scene, camera, quality);
+if (params.get("heure")) atm.setHour(+params.get("heure"));
+await loadTextures("assets/textures/", renderer.capabilities.getMaxAnisotropy() > 4 ? 4 : 1);
 
 // ---------- héros ----------
 const hero = new THREE.Group();
@@ -55,6 +64,10 @@ const legR = legL.clone(); legR.position.x = 0.12;
 const nose = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.1), mat(0xb07a50)); nose.position.set(0, 1.62, 0.2);
 [body, head, cap, legL, legR, nose].forEach(m => { m.castShadow = true; hero.add(m); });
 scene.add(hero);
+
+let lodT = 9, lifeDirty = true;
+const focusV = new THREE.Vector3();
+await loadProps(scene, (x, y) => groundH(x, y), quality);
 
 // ---------- tuiles ----------
 const loader = new GLTFLoader();
@@ -87,21 +100,32 @@ async function loadTile(id) {
       for (let i = Math.floor(x0 / CELL); i <= Math.floor(x1 / CELL); i++)
         for (let j = Math.floor(y0 / CELL); j <= Math.floor(y1 / CELL); j++) { const k = i + "," + j; if (!t.grid.has(k)) t.grid.set(k, []); t.grid.get(k).push(p); }
     }
+    applyMaterials(gltf.scene);
     gltf.scene.traverse(o => {
       if (!o.isMesh) return;
-      o.material.roughness = 0.95; o.material.metalness = 0;
+      if (!o.material.userData.shared) { o.material.roughness = 0.9; o.material.metalness = 0; }
       const n = o.name || "";
       if (/^(Batiments|Vegetation|Villas|Murs|Portes)/.test(n)) { o.castShadow = true; o.receiveShadow = true; }
       else { o.receiveShadow = true; t.ground.push(o); }
-      if (n === "Piscines") { o.material.roughness = 0.2; }
     });
     t.group = gltf.scene; scene.add(gltf.scene); t.state = "ok";
+    addTileProps(t, data.objets); lifeDirty = true;
+    if (satEnabled()) {   // photo satellite réelle, demandée en direct au fournisseur
+      const m = TILESET.get(id), x0 = m.i * S, y0 = m.j * S;
+      const [w, s] = toLonLat(x0, y0), [e, n] = toLonLat(x0 + S, y0 + S);
+      satTexture([w, s, e, n], [17, 18, 19][quality], [512, 1024, 2048][quality]).then(tex => {
+        if (!tex || tiles.get(id) !== t) { tex && tex.dispose(); return; }
+        t.sat = tex; applyMaterials(t.group, { tex, x0, y0, S });
+      });
+    }
   } catch (e) { t.state = "erreur"; console.warn("tuile", id, e); }
   finally { inflight--; }
 }
 function dropTile(id) {
   const t = tiles.get(id); if (!t) return;
-  if (t.group) { scene.remove(t.group); t.group.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } }); }
+  if (t.sat) t.sat.dispose();
+  dropTileProps(t); lifeDirty = true;
+  if (t.group) { scene.remove(t.group); t.group.traverse(o => { if (o.isMesh) { o.geometry.dispose(); if (!o.material.userData.shared) o.material.dispose(); } }); }
   tiles.delete(id);
 }
 function stream(px, py, max = 3) {
@@ -218,16 +242,57 @@ cv.addEventListener("pointerdown", e => {
 cv.addEventListener("pointermove", e => {
   if (stick && e.pointerId === stick.id) { stick.dx = (e.clientX - stick.x) / 50; stick.dy = (e.clientY - stick.y) / 50; }
   else if (drag && e.pointerId === drag.id) {
-    yaw -= (e.clientX - drag.x) * 0.006; pitch = Math.min(1.35, Math.max(0.1, pitch + (e.clientY - drag.y) * 0.004));
+    yaw -= (e.clientX - drag.x) * 0.006; pitch = Math.min(1.35, Math.max(-0.95, pitch + (e.clientY - drag.y) * 0.004));   // négatif : on lève les yeux
     drag.x = e.clientX; drag.y = e.clientY;
   }
 });
 const up = e => { if (stick && e.pointerId === stick.id) stick = null; if (drag && e.pointerId === drag.id) drag = null; };
 cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
-cv.addEventListener("wheel", e => { dist = Math.min(120, Math.max(4, dist * (1 + Math.sign(e.deltaY) * 0.1))); e.preventDefault(); }, { passive: false });
+cv.addEventListener("wheel", e => { dist = Math.min(120, Math.max(1.8, dist * (1 + Math.sign(e.deltaY) * 0.1))); e.preventDefault(); }, { passive: false });
+
+// ---------- personnage animé (KayKit Adventurers « Rogue », CC0) ----------
+let mixer = null, current = null, oneShot = null, sitting = false, jumpT = -1;
+const actions = {};
+function play(name, once = false, fade = 0.2) {
+  const a = actions[name]; if (!a || (current === a && !once)) return false;
+  a.reset(); a.timeScale = 1;
+  if (once) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; oneShot = a; } else a.setLoop(THREE.LoopRepeat);
+  a.fadeIn(fade).play(); if (current && current !== a) current.fadeOut(fade); current = a; return true;
+}
+try {
+  const url = world.format === "gltf.json" ? "assets/characters/Rogue_Hooded.gltf.json" : "assets/characters/Rogue_Hooded.glb";
+  const g = url.endsWith(".gltf.json") ? await fetchGltfJson(url) : await loader.loadAsync(url);
+  const model = g.scene;
+  for (const n of ["Knife_Offhand", "1H_Crossbow", "2H_Crossbow", "Knife", "Throwable"]) { const o = model.getObjectByName(n); if (o) o.visible = false; }
+  model.traverse(o => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
+  const box = new THREE.Box3().setFromObject(model);
+  model.scale.setScalar(1.78 / Math.max(0.1, box.max.y - box.min.y));
+  hero.clear(); hero.add(model);
+  mixer = new THREE.AnimationMixer(model);
+  for (const c of g.animations) actions[c.name] = mixer.clipAction(c);
+  mixer.addEventListener("finished", e => { if (e.action === oneShot) { oneShot = null; if (sitting) play("Sit_Floor_Idle", false, 0.15); } });
+  play("Idle");
+  initLife(g);                                   // passants (même modèle, vêtements de couleurs variées) et circulation
+} catch (e) { console.warn("personnage : version simplifiée", e); initLife(null); }
+addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT" || !mixer || e.repeat) return;
+  if (e.code === "Space") { e.preventDefault(); if (!sitting && !oneShot) { play("Jump_Full_Short", true, 0.1); jumpT = 0; } }
+  if (e.code === "KeyF" && !sitting) play("Unarmed_Melee_Attack_Punch_A", true, 0.1);
+  if (e.code === "KeyE" && !sitting) play("Interact", true);
+  if (e.code === "KeyX" && !sitting) play("Unarmed_Melee_Attack_Kick", true, 0.1);
+  if (e.code === "KeyC") { sitting = !sitting; play(sitting ? "Sit_Floor_Down" : "Sit_Floor_StandUp", true); }
+  if (e.code === "KeyP" && photosEnabled()) { const [lon, lat] = toLonLat(pos.x, pos.y); togglePhoto(lon, lat, pos.x, pos.y, toLocal); }
+  if (e.code === "KeyN") nextPhoto();
+  if (e.code === "KeyG") { quality = (quality + 1) % 3; try { localStorage.setItem("nc_qualite", quality); } catch (er) {} applyQuality(); atm.setQuality(quality); setPropsQuality(quality); }
+  if (e.code === "KeyH") { if (e.shiftKey) atm.toggleFlow(); else atm.nextHour(); }
+});
 
 // ---------- démarrage : attendre la tuile du héros ----------
 teleport("heros");
+if (params.get("x") && params.get("y")) pos.set(+params.get("x"), +params.get("y"));
+if (params.get("yaw")) yaw = +params.get("yaw");                 // orientation de la caméra (radians), pour comparer avec une photo
+if (params.get("pitch")) pitch = +params.get("pitch");
+if (params.get("dist")) { dist = +params.get("dist"); camD = dist; }   // ex. ?x=-950&y=640 pour aller à un point précis
 stream(pos.x, pos.y, 6);
 await new Promise(res => {
   const tick = () => {
@@ -241,7 +306,7 @@ await new Promise(res => {
 $("load").style.opacity = 0; setTimeout(() => $("load").remove(), 650);
 
 // ---------- boucle ----------
-function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); atm.resize(innerWidth, innerHeight); }
 addEventListener("resize", resize); resize();
 let last = performance.now(), slow = 0, near = 0;
 function loop(t) {
@@ -252,9 +317,14 @@ function loop(t) {
   if (keys.has("KeyA") || keys.has("KeyQ") || keys.has("ArrowLeft")) s -= 1;
   if (keys.has("KeyD") || keys.has("ArrowRight")) s += 1;
   if (stick) { f -= Math.max(-1, Math.min(1, stick.dy)); s += Math.max(-1, Math.min(1, stick.dx)); }
-  const moving = Math.hypot(f, s) > 0.1;
+  const busy = sitting || (oneShot && oneShot !== actions.Jump_Full_Short);
+  const moving = Math.hypot(f, s) > 0.1 && !busy;
+  const running = explore || keys.has("ShiftLeft") || keys.has("ShiftRight");
+  if (mixer && !oneShot && !sitting) {
+    if (moving) { play(running ? "Running_A" : "Walking_A"); current.timeScale = explore ? 1.6 : 1; } else play("Idle");
+  }
   if (moving) {
-    const speed = (explore ? 28 : keys.has("ShiftLeft") || keys.has("ShiftRight") ? 9 : 4.2) * dt;
+    const speed = (explore ? 28 : running ? 6 : 2.2) * dt;
     const fx = -Math.sin(yaw), fy = Math.cos(yaw), rx = Math.cos(yaw), ry = Math.sin(yaw);
     let mx = fx * f + rx * s, my = fy * f + ry * s; const L = Math.hypot(mx, my); mx /= L; my /= L;
     const nx = pos.x + mx * speed, ny = pos.y + my * speed;
@@ -262,10 +332,12 @@ function loop(t) {
     const target = Math.atan2(mx, -my); let d = target - heading; d = Math.atan2(Math.sin(d), Math.cos(d)); heading += d * Math.min(1, dt * 12);
     walkT += speed * 1.6;
   }
-  const sw = moving ? Math.sin(walkT) * 0.5 : 0;
-  legL.rotation.x = sw; legR.rotation.x = -sw; body.position.y = 1.05 + (moving ? Math.abs(Math.cos(walkT)) * 0.05 : 0);
+  if (mixer) mixer.update(dt);
+  else { const sw = moving ? Math.sin(walkT) * 0.5 : 0; legL.rotation.x = sw; legR.rotation.x = -sw; }
+  let jy = 0;
+  if (jumpT >= 0) { jumpT += dt; const tj = (jumpT - 0.25) / 0.6; jy = tj > 0 && tj < 1 ? Math.sin(Math.PI * tj) * 0.9 : 0; if (jumpT > 1.2) jumpT = -1; }
   const gz = groundH(pos.x, pos.y);
-  hero.position.set(pos.x, gz + 0.3, -pos.y); hero.rotation.y = heading;
+  hero.position.set(pos.x, gz + (mixer ? 0.12 : 0.3) + jy, -pos.y); hero.rotation.y = heading;
   let dd = dist;
   for (let k = 1; k <= 24; k++) {
     const tt = k / 24; if (1.6 + Math.sin(pitch) * dist * tt > 16) break;
@@ -273,19 +345,32 @@ function loop(t) {
   }
   camD += (dd - camD) * Math.min(1, dt * (dd < camD ? 20 : 4));
   const cx = pos.x + Math.sin(yaw) * Math.cos(pitch) * camD, cy = pos.y - Math.cos(yaw) * Math.cos(pitch) * camD;
-  camera.position.set(cx, Math.max(gz, groundH(cx, cy)) + 1.6 + Math.sin(pitch) * camD + (dist - camD) * 0.12, -cy);
-  camera.lookAt(pos.x, gz + 1.5, -pos.y);
-  sun.position.set(pos.x + 60, gz + 130, -pos.y + 40); sun.target.position.set(pos.x, gz, -pos.y);
+  // en regardant vers le haut (pitch < 0), la caméra descend près du sol et vise au-dessus du personnage :
+  // on voit un minaret jusqu'à son sommet
+  const up = Math.max(0, -pitch);
+  const camY = Math.max(groundH(cx, cy) + 0.35, Math.max(gz, groundH(cx, cy)) + 1.6 + Math.sin(Math.max(pitch, 0)) * camD + (dist - camD) * 0.12 - up * 1.2);
+  camera.position.set(cx, camY, -cy);
+  camera.lookAt(pos.x, gz + 1.5 + Math.tan(up * 1.25) * Math.max(camD, 3), -pos.y);
+  atm.update(dt, focusV.set(pos.x, gz, -pos.y));
+  if ((lodT += dt) > 0.5) {
+    lodT = 0;
+    const okT = [...tiles.values()].filter(t => t.state === "ok");
+    const near = updateLod(okT, pos.x, pos.y);
+    atm.lamps.forEach((l, k) => { const v = near[k]; if (v) l.position.set(v[0], v[2] + 8.4, -v[1]); else l.position.set(0, -999, 0); });
+    if (lifeDirty) { setLanes(okT); lifeDirty = false; }
+  }
+  updateLife(dt, pos.x, pos.y);
+  updatePropMaterials();
   if ((slow += dt) > 0.3) {
     slow = 0; stream(pos.x, pos.y);
     const n = nearest(pos.x, pos.y), el = $("near");
     if (n) { el.style.display = "block"; el.textContent = ""; const b = document.createElement("b"); b.textContent = n.p.type_fr || "Lieu"; el.append("À proximité · ", b, " " + n.p.nom + " · " + Math.round(n.d) + " m"); }
     else el.style.display = "none";
     const ok = [...tiles.values()].filter(t => t.state === "ok").length;
-    $("status").textContent = `${explore ? "Mode exploration · " : ""}x ${Math.round(pos.x)} · y ${Math.round(pos.y)} · alt. ${gz.toFixed(1)} m · ${ok} tuiles`;
+    $("status").textContent = `${["Qualité rapide", "Qualité normale", "Qualité belle"][quality]} · ${atm.label()} · ${explore ? "Mode exploration · " : ""}x ${Math.round(pos.x)} · y ${Math.round(pos.y)} · alt. ${gz.toFixed(1)} m · ${ok} tuiles`;
   }
   drawMini();
-  renderer.render(scene, camera);
+  atm.render();
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);

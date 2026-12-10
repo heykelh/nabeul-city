@@ -12,6 +12,8 @@ et range tout dans data/raw/<zone>/.
 """
 import argparse, json, math, os, subprocess, sys, time
 
+import numpy as np
+
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
@@ -20,6 +22,9 @@ except Exception:
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CFG = json.load(open(os.path.join(ROOT, "config", "world.json"), encoding="utf-8"))
 TYPES = ["building", "building_part", "place", "segment", "infrastructure", "land", "land_use", "land_cover", "water"]
+# FABDEM : Copernicus sans bâtiments ni arbres (terrain nu), CC BY-NC-SA 4.0, usage non commercial seulement.
+# Archives de 10° x 10° ; GDAL lit juste la tuile 1° utile à l'intérieur du zip, sans tout télécharger.
+FABDEM = "https://data.bris.ac.uk/datasets/25wfy0f9ukoge2gs7a5mqpq2j7/{ns}{la10:02d}{ew}{lo10:03d}-{ns2}{la10b:02d}{ew2}{lo10b:03d}_FABDEM_V1-0.zip"
 DEM = "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_{ns}{lat:02d}_00_{ew}{lon:03d}_00_DEM/Copernicus_DSM_COG_10_{ns}{lat:02d}_00_{ew}{lon:03d}_00_DEM.tif"
 
 
@@ -28,7 +33,7 @@ def step(t):
 
 
 def overture(bbox, out, force):
-    step("1/2  Overture Maps")
+    step("1/3  Overture Maps")
     try:
         import overturemaps  # noqa: F401
     except ImportError:
@@ -55,7 +60,7 @@ def overture(bbox, out, force):
 
 
 def relief(bbox, out, force):
-    step("2/2  Relief Copernicus DEM 30 m")
+    step("2/3  Relief Copernicus DEM 30 m")
     f = os.path.join(out, "relief_copernicus_30m.tif")
     if os.path.exists(f) and not force:
         print("  déjà présent"); return
@@ -82,10 +87,136 @@ def relief(bbox, out, force):
     print(f"  relief {arr.shape[2]}×{arr.shape[1]} px, altitude {arr.min():.0f} à {arr.max():.0f} m")
 
 
+def secrets():
+    """clés personnelles (jamais versionnées) : config/secrets.json, voir config/secrets.example.json"""
+    f = os.path.join(ROOT, "config", "secrets.json")
+    return json.load(open(f, encoding="utf-8")) if os.path.exists(f) else {}
+
+
+def mapillary(bbox, out, token, force):
+    """Objets réels détectés par Mapillary sur ses photos de rue (lampadaires, panneaux, bancs, enseignes…).
+    L'API n'accepte que des zones < 0,01° de côté : on découpe en carrés de 0,005°."""
+    step("3/3  Mapillary : mobilier urbain réel")
+    f = os.path.join(out, "mapillary_map_features.geojson")
+    if not token:
+        print("  ignoré : pas de jeton Mapillary (voir config/secrets.example.json)")
+        return
+    if os.path.exists(f) and not force:
+        print("  déjà présent"); return
+    import urllib.parse, urllib.request
+    w, s, e, n = bbox
+    STEP = 0.005
+    cells = [(x, y) for x in np.arange(w, e, STEP) for y in np.arange(s, n, STEP)]
+    feats, seen, errs = [], set(), 0
+    for k, (x, y) in enumerate(cells, 1):
+        sub = f"{x:.5f},{y:.5f},{min(x + STEP, e):.5f},{min(y + STEP, n):.5f}"
+        url = "https://graph.mapillary.com/map_features?" + urllib.parse.urlencode(
+            {"access_token": token, "fields": "id,object_value,geometry,first_seen_at,last_seen_at", "bbox": sub, "limit": 2000})
+        for essai in range(3):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "nabeul-city"}), timeout=60) as r:
+                    data = json.loads(r.read())["data"]
+                for d in data:
+                    if d["id"] not in seen:
+                        seen.add(d["id"])
+                        feats.append({"type": "Feature", "geometry": d["geometry"],
+                                      "properties": {"id": d["id"], "objet": d.get("object_value"),
+                                                     "vu_de": d.get("first_seen_at"), "vu_jusqu_a": d.get("last_seen_at")}})
+                break
+            except Exception as ex:
+                if essai == 2:
+                    errs += 1
+                time.sleep(2 * (essai + 1))
+        print(f"\r  carré {k}/{len(cells)} · {len(feats)} objets", end="", flush=True)
+    print()
+    json.dump({"type": "FeatureCollection", "features": feats}, open(f, "w", encoding="utf-8"))
+    from collections import Counter
+    top = Counter(ft["properties"]["objet"].split("--")[0] + "--" + ft["properties"]["objet"].split("--")[1]
+                  for ft in feats if ft["properties"]["objet"] and "--" in ft["properties"]["objet"]).most_common(8)
+    print(f"  {len(feats)} objets réels ({errs} carrés en erreur) ; les plus fréquents : {top}")
+
+
+def fabdem(bbox, out, force):
+    step("2b   Relief terrain nu FABDEM 30 m (sans toits ni arbres)")
+    f = os.path.join(out, "relief_fabdem_30m.tif")
+    if os.path.exists(f) and not force:
+        print("  déjà présent"); return
+    import rasterio
+    from rasterio.merge import merge
+    w, s, e, n = bbox
+    m = 0.01
+    srcs = []
+    for lat in range(math.floor(s - m), math.floor(n + m) + 1):
+        for lon in range(math.floor(w - m), math.floor(e + m) + 1):
+            la10, lo10 = math.floor(lat / 10) * 10, math.floor(lon / 10) * 10
+            c = lambda v, p, q: (p if v >= 0 else q)
+            name = f"{c(lat,'N','S')}{abs(lat):02d}{c(lon,'E','W')}{abs(lon):03d}_FABDEM_V1-0.tif"
+            local = os.path.join(ROOT, "data", "fabdem", name)
+            if os.path.exists(local):
+                srcs.append(rasterio.open(local)); continue
+            url = FABDEM.format(ns=c(la10,'N','S'), la10=abs(la10), ew=c(lo10,'E','W'), lo10=abs(lo10),
+                                ns2=c(la10+10,'N','S'), la10b=abs(la10+10), ew2=c(lo10+10,'E','W'), lo10b=abs(lo10+10))
+            srcs.append(rasterio.open(f"/vsizip//vsicurl/{url}/{name}"))
+    arr, tr = merge(srcs, bounds=(w - m, s - m, e + m, n + m))
+    prof = srcs[0].profile.copy()
+    prof.update(width=arr.shape[2], height=arr.shape[1], transform=tr, driver="GTiff", tiled=False, compress="deflate")
+    for k in ("blockxsize", "blockysize"):
+        prof.pop(k, None)
+    with rasterio.open(f, "w", **prof) as d:
+        d.write(arr)
+    print(f"  terrain nu {arr.shape[2]}×{arr.shape[1]} px, altitude {arr.min():.0f} à {arr.max():.0f} m")
+
+
+OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+            "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
+
+
+def osm_lieux(bbox, out, force):
+    """OpenStreetMap (ODbL) : toutes les mosquées et minarets cartographiés, monuments, fontaines, statues, musées,
+    sites historiques, points de vue — avec leur forme exacte quand elle est dessinée."""
+    step("4    OpenStreetMap : mosquées, minarets, monuments et lieux remarquables")
+    f = os.path.join(out, "osm_lieux.json")
+    if os.path.exists(f) and not force:
+        print("  déjà présent"); return
+    import urllib.parse, urllib.request
+    w, s_, e, n = bbox
+    bb = f"{s_},{w},{n},{e}"
+    q = f"""[out:json][timeout:180];
+(
+  nwr["amenity"="place_of_worship"]({bb});
+  nwr["building"~"^(mosque|church|synagogue|religious)$"]({bb});
+  nwr["man_made"~"^(minaret|tower|lighthouse|water_tower)$"]({bb});
+  nwr["tower:type"="minaret"]({bb});
+  nwr["historic"]({bb});
+  nwr["tourism"~"^(attraction|museum|viewpoint|artwork|gallery)$"]({bb});
+  nwr["amenity"~"^(fountain|marketplace|townhall|clock)$"]({bb});
+  nwr["memorial"]({bb});
+  nwr["leisure"~"^(park|garden|stadium|marina)$"]["name"]({bb});
+  nwr["shop"="mall"]({bb});
+);
+out tags geom;"""
+    data = urllib.parse.urlencode({"data": q}).encode()
+    for url in OVERPASS:
+        try:
+            req = urllib.request.Request(url, data=data, headers={"User-Agent": "NabeulCity/1.0 (jeu perso)"})
+            with urllib.request.urlopen(req, timeout=240) as r:
+                js = json.loads(r.read())
+            json.dump(js, open(f, "w", encoding="utf-8"), ensure_ascii=False)
+            el = js.get("elements", [])
+            mosq = sum(1 for x in el if (x.get("tags") or {}).get("religion") == "muslim" or (x.get("tags") or {}).get("building") == "mosque")
+            mina = sum(1 for x in el if (x.get("tags") or {}).get("man_made") == "minaret" or (x.get("tags") or {}).get("tower:type") == "minaret")
+            print(f"  {len(el)} éléments : {mosq} mosquées, {mina} minarets cartographiés ({url.split('/')[2]})")
+            return
+        except Exception as ex:
+            print(f"  {url.split('/')[2]} : échec ({ex}), essai suivant…")
+    print("  OpenStreetMap indisponible pour l'instant : relance plus tard (le reste fonctionne sans).")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zone", default="nabeul_city", choices=CFG["zones"])
     ap.add_argument("--force", action="store_true", help="retélécharger même si les fichiers existent")
+    ap.add_argument("--mapillary", default=None, help="jeton Mapillary (sinon lu dans config/secrets.json)")
     a = ap.parse_args()
     bbox = CFG["zones"][a.zone]["bbox"]
     out = os.path.join(ROOT, "data", "raw", a.zone)
@@ -93,6 +224,19 @@ def main():
     print(f"Zone {a.zone} : {CFG['zones'][a.zone]['label']}\n  bbox {bbox}\n  -> {out}")
     overture(bbox, out, a.force)
     relief(bbox, out, a.force)
+    try:
+        fabdem(bbox, out, a.force)
+    except Exception as ex:
+        print(f"  FABDEM indisponible ({ex}) : on garde Copernicus. Voir README, section relief.")
+    step("2c   Hauteurs réelles des bâtiments (Open Buildings 2.5D)")
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import heights
+        heights.run(a.zone, a.force)
+    except Exception as ex:
+        print(f"  hauteurs indisponibles ({ex}) : on garde les estimations")
+    mapillary(bbox, out, a.mapillary or secrets().get("mapillary_token"), a.force)
+    osm_lieux(bbox, out, a.force)
     print("\nCollecte terminée. Étape suivante : python pipeline/build.py --zone " + a.zone)
 
 

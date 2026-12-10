@@ -15,3 +15,9 @@ unreal/NabeulCity/Binaries/
 *.zip
 .DS_Store
 Thumbs.db
+
+# clés personnelles
+config/secrets.json
+web/config.local.js
+dist/
+data/.deploy_*
