@@ -30,6 +30,13 @@ function css() {
 #fiche img{width:100%;border-radius:8px;display:block}
 #fiche b{display:block;margin:6px 0 2px;font-size:14px}
 #fiche small{font-size:10px;color:#556}
+#ici{margin-top:6px;padding-top:6px;border-top:1px solid #d5e0ee;font:12.5px/1.35 system-ui,sans-serif;max-width:330px}
+#ici b{font-size:14px;display:block}
+#ici .lieu{color:#b0562a;font-weight:600}
+#ici .gps{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:#3a4a60}
+#ici kbd{border:1px solid #9ab;border-radius:4px;padding:0 4px;font-size:10px;background:#fff}
+#toast{position:fixed;left:50%;bottom:120px;transform:translateX(-50%);background:#14324f;color:#fff;padding:8px 14px;border-radius:9px;
+  font:13px system-ui,sans-serif;opacity:0;transition:opacity .4s;pointer-events:none;z-index:9}
 `;
   document.head.append(st);
 }
@@ -38,7 +45,15 @@ export async function initHud(world, base, goTo) {
   W = world; go = goTo;
   [lon0, lat0] = world.origine_lon_lat; K = Math.cos(lat0 * Math.PI / 180);
   css();
-  document.body.insertAdjacentHTML("beforeend", `<div id="banner"><b></b><span></span></div><div id="rue"></div>
+  const stt = document.getElementById("status");
+  if (stt) stt.innerHTML = `<span id="statusTxt"></span><div id="ici"></div>`;   // carte en haut à droite : état + « ici »
+  addEventListener("keydown", e => {             // L : copie la position (pour envoyer une photo avec ses coordonnées)
+    if (e.code === "KeyL" && e.target.tagName !== "INPUT" && ici.texte) {
+      const done = () => toast("Position copiée : colle-la à côté de ta photo");
+      (navigator.clipboard ? navigator.clipboard.writeText(ici.texte).then(done, () => prompt("Copie ce texte :", ici.texte)) : prompt("Copie ce texte :", ici.texte));
+    }
+  });
+  document.body.insertAdjacentHTML("beforeend", `<div id="toast"></div><div id="banner"><b></b><span></span></div><div id="rue"></div>
     <div class="card" id="fiche"><img alt=""><b></b><small></small></div>`);
   $("title").insertAdjacentHTML("beforeend", `<div id="cherche"><input id="q" placeholder="Aller à… (adresse, rue, lieu, quartier, GPS) — touche T" autocomplete="off"><div id="sugg"></div></div>`);
   const q = $("q"), sugg = $("sugg");
@@ -126,8 +141,31 @@ function segDist(px, py, a, b) {
   return Math.hypot(px - a[0] - t * dx, py - a[1] - t * dy);
 }
 
-export function updateHud(px, py, tiles) {
+// ---------------------------------------------------------------- « Ici » : adresse et lieu réels en temps réel
+const ici = { texte: "" };
+let toastT = null, adrGrid = null;
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.style.opacity = 1; clearTimeout(toastT); toastT = setTimeout(() => (t.style.opacity = 0), 2500); }
+const DIRS = ["N", "NE", "E", "SE", "S", "SO", "O", "NO"];
+const capTxt = b => `${Math.round(b)}° ${DIRS[Math.round(b / 45) % 8]}`;
+// destinations pour « route en direction de… » (lon, lat)
+const DEST = [["Hammamet", 10.6150, 36.4005], ["le centre de Nabeul", 10.7365, 36.4565], ["Dar Chaâbane", 10.7505, 36.4700],
+  ["Béni Khiar et Korba", 10.7830, 36.4680], ["Tunis (autoroute A1)", 10.40, 36.55], ["Yasmine Hammamet", 10.5410, 36.3735],
+  ["Mrezga", 10.6600, 36.4170], ["Bir Bouregba", 10.5710, 36.4318]];
+function bearingTo(px, py, lon, lat) { const [x, y] = toXY(lon, lat); return (Math.atan2(x - px, y - py) * 180 / Math.PI + 360) % 360; }
+function nearAddress(px, py) {
+  if (!adresses || !adresses.length) return null;
+  if (!adrGrid) { adrGrid = new Map(); for (const a of adresses) { const k = `${Math.floor(a[1] / 60)},${Math.floor(a[2] / 60)}`; (adrGrid.get(k) || adrGrid.set(k, []).get(k)).push(a); } }
+  let best = null, d0 = 35;
+  const ci = Math.floor(px / 60), cj = Math.floor(py / 60);
+  for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const a of adrGrid.get(`${i},${j}`) || []) {
+    const d = Math.hypot(a[1] - px, a[2] - py); if (d < d0) { d0 = d; best = a; }
+  }
+  return best;
+}
+
+export function updateHud(px, py, tiles, vue = {}) {
   if (!W) return;
+  if (adresses === null) { adresses = []; fetch(base_ + "adresses.json").then(r => r.ok ? r.json() : []).then(a => { adresses = a; adrGrid = null; }).catch(() => {}); }
   // quartier : le plus petit contour qui contient le joueur, sinon le point nommé le plus proche (< 900 m)
   let best = null, ville = null;
   for (const z of W.quartiers || []) {
@@ -174,4 +212,34 @@ export function updateHud(px, py, tiles) {
       $("fiche").style.display = "block";
     } else $("fiche").style.display = "none";
   }
+  // grand axe sous les pieds ? (voies larges des tuiles)
+  let large = 0;
+  for (const t of tiles) for (const [w, pts] of (t.data && t.data.voies) || []) {
+    for (let i = 1; i < pts.length; i++) if (segDist(px, py, pts[i - 1], pts[i]) < w / 2 + 3) large = Math.max(large, w);
+  }
+  // lieu réel le plus proche (< 90 m)
+  let lieu = null, dl = 90;
+  for (const p of W.lieux || []) { const d = Math.hypot(p.x - px, p.y - py); if (d < dl) { dl = d; lieu = p; } }
+  const [lon, lat] = toLL(px, py);
+  const hb = vue.heroBearing ?? 0, cb = vue.camBearing ?? hb;
+  let ctx = "";
+  if (lieu && dl < 40) ctx = `Devant : ${lieu.nom}${lieu.type_fr ? " (" + lieu.type_fr + ")" : ""}`;
+  else if (large >= 9 && vue.moving) {                       // sur un grand axe : vers où va-t-on ?
+    let bd = null, ba = 35;
+    for (const [nom, dlon, dlat] of DEST) {
+      const [dx, dy] = toXY(dlon, dlat); if (Math.hypot(dx - px, dy - py) < 700) continue;
+      const a = Math.abs(((bearingTo(px, py, dlon, dlat) - hb + 540) % 360) - 180); if (a < ba) { ba = a; bd = nom; }
+    }
+    if (bd) ctx = `${/route|avenue|av\.|boulevard|bd/i.test(rue || "") ? rue : "Route"} en direction de ${bd}`;
+  }
+  if (!ctx && lieu) ctx = `Près de : ${lieu.nom} · ${Math.round(dl)} m`;
+  const adr = nearAddress(px, py);
+  const ligneAdr = adr ? adr[0] : (rue || "Rue sans nom");
+  const lieuxV = [nomQ, nomV].filter(Boolean).join(", ");
+  const html = `<b>${ligneAdr}</b>${lieuxV}${ctx ? `<div class="lieu">${ctx}</div>` : ""}` +
+    `<div class="gps">${lat.toFixed(6)}, ${lon.toFixed(6)} · vue ${capTxt(cb)}</div><small><kbd>L</kbd> copier la position</small>`;
+  const el = $("ici");
+  if (el && el._h !== html) { el._h = html; el.innerHTML = html; }
+  ici.texte = `Nabeul City · ${lat.toFixed(6)}, ${lon.toFixed(6)} · vue ${capTxt(cb)} · ${ligneAdr}${lieuxV ? " · " + lieuxV : ""}` +
+    `${ctx ? " · " + ctx : ""} · jeu : ?x=${Math.round(px)}&y=${Math.round(py)}&yaw=${(vue.yaw ?? 0).toFixed(2)}`;
 }

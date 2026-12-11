@@ -154,9 +154,10 @@ def car_model(name, spec, lo):
     body, glass, xs, top, belt, hw, bottom = body_loft(spec, lo)
     det, feux, extra = [], [], {}
     r = spec["wheel_r"]
-    for xw in spec["wheels_x"]:
-        for sd in (1, -1):
-            det += wheel(xw * L / 2, sd * (W / 2 - 0.13), r, 0.2, lo)
+    if not spec.get("bogies"):
+        for xw in spec["wheels_x"]:
+            for sd in (1, -1):
+                det += wheel(xw * L / 2, sd * (W / 2 - 0.13), r, 0.2 if L < 7 else 0.28, lo)
     # dessous sombre
     det.append(box((L * 0.86, W * 0.9, 0.06), (0, 0, spec["clear"] + 0.03), (30, 30, 32)))
     zf = lambda xq: float(np.interp(xq, xs, belt))
@@ -198,8 +199,23 @@ def car_model(name, spec, lo):
         parts["Taxi"] = cat([box((0.5, 0.2, 0.16), (-0.15, 0, zt + 0.09), (250, 250, 244)),
                              box((0.4, 0.21, 0.05), (-0.15, 0, zt + 0.1), (230, 30, 30))])
     if spec.get("stripe"):
-        z0 = zf(0) - 0.12
-        parts["Bande"] = cat([box((L * 0.9, 0.012, 0.12), (0, sd * (hwf(0) + 0.002), z0), (200, 28, 30)) for sd in (1, -1)])
+        z0 = zf(0) - 0.12 + spec.get("stripe_dz", 0)
+        sc_ = spec.get("stripe_color", (200, 28, 30))
+        parts["Bande"] = cat([box((L * 0.9, 0.012, spec.get("stripe_h", 0.12)), (0, sd * (hwf(0) + 0.002), z0), sc_) for sd in (1, -1)])
+    if spec.get("cargo"):                                # caisse de camion (aluminium)
+        x0c, x1c, hc = spec["cargo"]
+        parts["Details"] = cat([parts["Details"], box(((x1c - x0c) * L / 2, W * 1.02, hc), ((x0c + x1c) * L / 4, 0, spec["clear"] + 0.55 + hc / 2), (214, 216, 218)),
+                                box(((x1c - x0c) * L / 2 + 0.04, W * 1.04, 0.06), ((x0c + x1c) * L / 4, 0, spec["clear"] + 0.55 + hc), (170, 172, 176))])
+    if spec.get("bogies"):                               # train : bogies et tampons
+        bg = []
+        for xb in (-0.36, 0.36):
+            bg.append(box((2.6, W * 0.8, 0.7), (xb * L, 0, 0.55), (40, 40, 42)))
+            for xw in (-0.8, 0.8):
+                for sd in (1, -1):
+                    w_ = trimesh.creation.cylinder(radius=0.45, height=0.12, sections=12)
+                    w_.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, (1, 0, 0)))
+                    w_.apply_translation((xb * L + xw, sd * 0.72, 0.45)); bg.append(col(w_, (30, 30, 32)))
+        parts["Details"] = cat([parts["Details"]] + bg)
     return parts
 
 
@@ -229,10 +245,37 @@ SPECS = {
                    top=[(-1, 1.05), (-0.98, 1.95), (0.42, 1.98), (0.6, 1.4), (0.8, 1.12), (1, 0.95)],
                    glass=[(-1, 0), (-0.97, 0), (-0.95, 1), (0.58, 1), (0.6, 0), (1, 0)], pillars=[0.3, -0.1, -0.5],
                    mirror_x=0.52, doors=[0.4, -0.05], stripe=True),
+    # bus de la SRTG Nabeul : blanc, grande bande bleue, vitres tout du long
+    "bus": dict(L=11.0, W=2.5, clear=0.3, wheel_r=0.5, wheels_x=[0.62, -0.5], round=0.35, tumble=0.97, belt=1.35,
+                top=[(-1, 3.0), (-0.99, 3.1), (0.98, 3.1), (1, 2.9)], glass=[(-1, 0), (-0.96, 1), (0.99, 1), (1, 0)],
+                pillars=[-0.7, -0.4, -0.1, 0.2, 0.5, 0.8], mirror_x=0.98, doors=[0.85, 0.0], stripe=True,
+                stripe_color=(30, 80, 170), stripe_h=0.35, stripe_dz=-0.1),
+    # petit camion Isuzu NPR à caisse alu
+    "camion": dict(L=6.2, W=2.0, clear=0.3, wheel_r=0.42, wheels_x=[0.7, -0.45], round=0.25, tumble=0.9, belt=1.35,
+                   top=[(-1, 1.3), (0.38, 1.3), (0.4, 2.35), (0.85, 2.3), (0.9, 1.6), (1, 1.3)],
+                   glass=[(-1, 0), (0.43, 0), (0.45, 1), (0.88, 1), (0.9, 0), (1, 0)], pillars=[0.66], mirror_x=0.9,
+                   doors=[0.65], cargo=(-0.98, 0.37, 2.0)),
+    # Renault 4L : encore là dans les petites rues
+    "r4": dict(L=3.66, W=1.5, clear=0.2, wheel_r=0.28, wheels_x=[0.68, -0.66], round=0.3, tumble=0.88, belt=0.92,
+               top=[(-1, 0.95), (-0.97, 1.5), (0.35, 1.52), (0.45, 1.08), (1, 0.95)],
+               glass=[(-1, 0), (-0.95, 1), (0.43, 1), (0.45, 0), (1, 0)], pillars=[-0.25, 0.05], mirror_x=0.42, doors=[0.2, -0.2]),
+    # train SNCFT : locomotive et voiture voyageurs
+    "train_loco": dict(L=15.0, W=2.9, clear=1.0, wheel_r=0.45, wheels_x=[], round=0.6, tumble=0.95, belt=2.3,
+                       top=[(-1, 3.0), (-0.97, 3.9), (0.85, 3.9), (0.95, 3.2), (1, 2.6)],
+                       glass=[(-1, 0), (0.86, 0), (0.88, 1), (0.97, 1), (0.99, 0)], pillars=[], stripe=True,
+                       stripe_color=(200, 30, 36), stripe_h=0.5, stripe_dz=-0.3, bogies=True),
+    "train_voiture": dict(L=19.0, W=2.9, clear=1.0, wheel_r=0.45, wheels_x=[], round=0.3, tumble=0.95, belt=2.2,
+                          top=[(-1, 3.8), (1, 3.8)], glass=[(-1, 0), (-0.85, 1), (0.85, 1), (1, 0)],
+                          pillars=[-0.6, -0.4, -0.2, 0.0, 0.2, 0.4, 0.6], stripe=True, stripe_color=(30, 70, 150),
+                          stripe_h=0.3, stripe_dz=-0.4, bogies=True),
 }
 
 
 def save(name, parts, lod):
+    if name.startswith("train"):
+        out_name = f"{name}{lod}"
+    else:
+        out_name = f"car_{name}{lod}"
     sc = trimesh.Scene()
     for pname, m in parts.items():
         if m is None:
@@ -240,8 +283,8 @@ def save(name, parts, lod):
         m = m.copy()
         m.apply_transform(trimesh.transformations.rotation_matrix(-math.pi / 2, (1, 0, 0)))   # Z en haut -> Y en haut
         sc.add_geometry(m, node_name=pname, geom_name=pname)
-    sc.export(os.path.join(OUT, f"car_{name}{lod}.glb"), file_type="glb", include_normals=True)
-    print(f"  car_{name + lod:16s} {sum(len(g.faces) for g in sc.geometry.values()):6d} triangles")
+    sc.export(os.path.join(OUT, out_name + ".glb"), file_type="glb", include_normals=True)
+    print(f"  {out_name:20s} {sum(len(g.faces) for g in sc.geometry.values()):6d} triangles")
 
 
 def main():

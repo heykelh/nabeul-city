@@ -333,8 +333,8 @@ def make_clips(head, gender, age):
                 knee = 5 + knee_max * sw ** 2 + 8 * max(0.0, -math.cos(w)) * max(0, -fwd)
                 d["upperleg01." + s] = qaxis(X, -A * fwd)
                 d["lowerleg01." + s] = qaxis(X, knee)
-                d["foot." + s] = qaxis(X, -0.35 * knee + 6 * fwd)
-                d["upperarm01." + s] = qaxis(X, Bw * fwd)
+                d["foot." + s] = qaxis(X, -0.35 * knee + 9 * fwd - 14 * max(0.0, -fwd) * max(0.0, math.sin(w + 0.6)))   # attaque du talon, poussée des orteils
+                d["upperarm01." + s] = qmul(qaxis(X, Bw * math.sin(w - 0.25)), qaxis([0, 0, 1], (4 if s == "L" else -4)))   # léger retard du bras
                 d["elbow" + s] = elbow0 + elbow_amp * max(0.0, -fwd)
             w = 2 * math.pi * u; fl = math.sin(w)
             d["root"] = qmul(qaxis(Y, 5 * fl), qaxis(Z, 2.0 * math.cos(2 * w)))
@@ -429,6 +429,11 @@ PEOPLE = [   # nom, genre (0 femme, 1 homme), âge, muscle, poids, origines (Mak
     ("femme_mure", 0.0, 42, 0.40, 0.70, {"caucasian": 0.70, "african": 0.20, "asian": 0.10}, 1.60),
     ("femme_agee", 0.0, 68, 0.35, 0.62, {"caucasian": 0.68, "african": 0.22, "asian": 0.10}, 1.56),
     ("femme_mince", 0.0, 30, 0.45, 0.30, {"caucasian": 0.72, "african": 0.18, "asian": 0.10}, 1.66),
+    ("homme_grand", 1.0, 35, 0.55, 0.40, {"caucasian": 0.66, "african": 0.24, "asian": 0.10}, 1.86),
+    ("homme_rond", 1.0, 50, 0.40, 0.90, {"caucasian": 0.72, "african": 0.18, "asian": 0.10}, 1.72),
+    ("vieil_homme_mince", 1.0, 78, 0.30, 0.35, {"caucasian": 0.70, "african": 0.20, "asian": 0.10}, 1.66),
+    ("femme_ronde", 0.0, 50, 0.40, 0.85, {"caucasian": 0.70, "african": 0.20, "asian": 0.10}, 1.60),
+    ("jeune_femme_sportive", 0.0, 22, 0.62, 0.40, {"caucasian": 0.74, "african": 0.16, "asian": 0.10}, 1.68),
 ]
 
 
@@ -576,6 +581,29 @@ def build(V0, T, spec):
     ct = np.array(ct)
     cw = np.zeros((len(cv), len(KEEP))); cw[:, J["head"]] = 1
     parts.append(("Chechia", cv, ct, cw, np.full((len(cv), 3), 255, np.uint8), ("Chechia", (176, 28, 32), 0.9)))
+    hz = ez - 0.075                                       # centre du crâne (profondeur)
+
+    def rigid(name_, mesh, bone, rgb, rough=0.8):
+        w_ = np.zeros((len(mesh.vertices), len(KEEP))); w_[:, J[bone]] = 1
+        parts.append((name_, np.array(mesh.vertices), np.array(mesh.faces), w_, np.full((len(mesh.vertices), 3), 255, np.uint8), (name_, rgb, rough)))
+    import trimesh as _tm
+    # casquette : calotte + visière
+    cap = _tm.creation.icosphere(subdivisions=2, radius=0.098); cap.vertices[:, 1] = np.maximum(cap.vertices[:, 1], -0.005)
+    cap.vertices *= [1.0, 0.75, 1.06]; cap.apply_translation([0, top - 0.06, hz])
+    vis = _tm.creation.box(extents=(0.17, 0.012, 0.09)); vis.apply_translation([0, top - 0.06, hz + 0.135])
+    rigid("Casquette", _tm.util.concatenate([cap, vis]), "head", (30, 40, 70), 0.85)
+    # lunettes de soleil
+    l1 = _tm.creation.box(extents=(0.05, 0.034, 0.008)); l1.apply_translation([-0.032, ey, ez + 0.07])
+    l2 = _tm.creation.box(extents=(0.05, 0.034, 0.008)); l2.apply_translation([0.032, ey, ez + 0.07])
+    br_ = _tm.creation.box(extents=(0.14, 0.006, 0.006)); br_.apply_translation([0, ey + 0.012, ez + 0.07])
+    rigid("Lunettes", _tm.util.concatenate([l1, l2, br_]), "head", (16, 16, 18), 0.15)
+    # mdhalla : grand chapeau de paille des anciens
+    cone = _tm.creation.cone(radius=0.12, height=0.13, sections=16); cone.apply_translation([0, top - 0.04, hz])
+    brim = _tm.creation.cylinder(radius=0.27, height=0.012, sections=20); brim.apply_translation([0, top - 0.035, hz])
+    rigid("Mdhalla", _tm.util.concatenate([cone, brim]), "head", (214, 186, 128), 0.95)
+    # sac en bandoulière (sur la hanche)
+    sac = _tm.creation.box(extents=(0.07, 0.22, 0.26)); sac.apply_translation([hd["upperleg01.R"][0] - 0.11, waist - 0.12, hd["root"][2] + 0.02])
+    rigid("Sac", sac, "root", (90, 52, 36), 0.6)
     clips = make_clips(hd, gender, age)
     write_person(os.path.join(OUT, name + ".glb"), P, parts, parent, hd, clips)
     print(f"  {name:14s} {sum(len(p[2]) for p in parts):6d} triangles, {os.path.getsize(os.path.join(OUT, name + '.glb')) / 1e6:.1f} Mo")

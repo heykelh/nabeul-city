@@ -1,0 +1,14 @@
+Sons optionnels de Nabeul City. Sans ces fichiers, le jeu fabrique les sons lui-même (synthèse Web Audio).
+Pour plus de réalisme, enregistre (ou récupère avec une licence libre) et dépose ici, en .mp3, .ogg ou .wav :
+
+  adhan.mp3            appel à la prière (joué aux heures de prière)
+  klaxon.mp3           un klaxon de voiture
+  mobylette.mp3        une mobylette qui passe
+  vendeur_hendi.mp3    marchand de figues de Barbarie qui crie
+  vendeur_dellaa.mp3   marchand de pastèques
+  vendeur_hdid.mp3     ferrailleur (« حديد قديم نشريه »)
+  train.mp3            klaxon du train SNCFT
+  chat_bagarre.mp3     deux chats qui se battent
+
+Les voix des passants utilisent la voix arabe de Windows si elle est installée :
+Paramètres > Heure et langue > Voix > Ajouter des voix > Arabe. Les sous-titres arabe + français s'affichent toujours.

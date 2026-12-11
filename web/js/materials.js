@@ -82,14 +82,15 @@ vec3 ncN = vec3(0.0);      // normale en relief (monde), si calculée
     float bay = floor(vFac.x), st = floor(vFac.y);
     vec2 f = fract(vFac.xy);
     float wcode = vFac.w;
-    bool brick = wcode > 99.5;                 // dernier étage en briques rouges pas encore enduit
+    float nbk = floor(wcode / 100.0 + 0.01);  // nombre d'étages du haut en briques rouges pas encore enduites
+    bool brick = nbk > 0.5;
     wcode = mod(wcode, 100.0);
     bool shop = wcode > 9.5;
     float style = mod(wcode, 10.0);
     float salt = floor(dot(vColor.rgb, vec3(97.0, 389.0, 1543.0)) + vColor.a * 7919.0);   // propre à chaque bâtiment (sa couleur), stable sur tout le mur
     float h = fract(sin(dot(vec3(bay, st, style + salt), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
     float tile = style;
-    if (brick && st >= vFac.z - 1.0 && st > 0.5) {
+    if (brick && st >= vFac.z - nbk && st > 0.5) {
       // briques creuses rouges en rangs, joints clairs, baies brutes sans menuiserie
       vec2 bq = vec2(vFac.x * 3.3 / 0.30, vFac.y * 3.2 / 0.20);
       bq.x += mod(floor(bq.y), 2.0) * 0.5;
@@ -98,6 +99,8 @@ vec3 ncN = vec3(0.0);      // normale en relief (monde), si calculée
       float n_ = fract(sin(dot(floor(bq), vec2(12.9898, 78.233))) * 43758.5453);
       vec3 br = mix(vec3(0.42, 0.13, 0.06), vec3(0.55, 0.20, 0.09), n_);
       diffuseColor.rgb = mix(mix(br, vec3(0.55, 0.50, 0.44), joint), vec3(0.03, 0.03, 0.035), hole);
+      float ossature = max(step(0.88, f.y), max(step(f.x, 0.05), step(0.95, f.x)));     // poutres et poteaux en béton brut
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.60, 0.58, 0.54), ossature * (1.0 - hole));
       d = 1.0;
     } else if (style > 7.5 && !(st < 0.5 && shop)) {
       // immeuble de bureaux vitré (centre moderne) : mur-rideau bleu, montants et nez de dalle clairs

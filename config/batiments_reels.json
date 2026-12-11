@@ -1,0 +1,62 @@
+{
+  "_lisezmoi": "Bâtiments refaits d'après une vraie photo. Pour en ajouter un : copie un bloc, mets les coordonnées GPS (touche L dans le jeu, devant le bâtiment), puis lance tools\\maj.bat. Couleurs en hexadécimal, étages du bas vers le haut.",
+  "batiments": [
+    {
+      "nom": "Maison d'angle n° 55-57, Bir Challouf (photo du 4 novembre 2019)",
+      "lat": 36.45045,
+      "lon": 10.71769,
+      "taille_m": 13,
+      "etages": 3,
+      "murs": [
+        "#f3f1ec",
+        "#efbd90",
+        "#efe4cf"
+      ],
+      "style_fenetres": 0,
+      "fer": "bleu",
+      "balcon_angle": {
+        "etage": 1,
+        "profondeur": 1.15,
+        "garde_corps": true,
+        "colonnes": true
+      },
+      "auvent_etage": {
+        "etage": 2,
+        "profondeur": 1.25
+      },
+      "faience_rdc": true,
+      "grilles_rdc": true,
+      "cage_escalier_brique": true,
+      "corniche": "#f6f3ec",
+      "modele": "detaillee",
+      "porte_a_faux": 1.3
+    },
+    {
+      "nom": "Mosquée de Bir Chellouf (جامع بير شلوف), au rond-point de l'avenue du 2 Mars 1934 (photo du 7 novembre 2019)",
+      "type": "mosquee",
+      "lat": 36.454306,
+      "lon": 10.718935,
+      "etages": 2,
+      "murs": [
+        "#f6f5f0"
+      ],
+      "fenetres_arcs": "#2a5fae",
+      "minaret": {
+        "style": "faience",
+        "hauteur": 27,
+        "angle": "vers_rond_point"
+      },
+      "rond_point": {
+        "lat": 36.45409,
+        "lon": 10.718741
+      }
+    }
+  ],
+  "annuler_mosquees": [
+    {
+      "nom": "point Overture « جامع بئر شلوف بنابل » mal placé (la vraie mosquée est au rond-point)",
+      "lat": 36.458341,
+      "lon": 10.726607
+    }
+  ]
+}

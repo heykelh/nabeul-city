@@ -244,3 +244,27 @@ homme en jean et blouson ; ajouter `?kaykit` à l'adresse pour revenir à l'anci
 `collect.py` (étape 5) récupère les routes repérées par l'IA de Microsoft sur les images aériennes (ODbL) et les
 traces des séquences de photos Mapillary (rues et ruelles réellement parcourues). `build.py` ne garde que ce qui est
 à plus de 9 m d'une rue connue et ne traverse pas de maisons ; le nombre ajouté s'affiche pendant la construction.
+
+### Bâtiments refaits d'après tes photos (config/batiments_reels.json)
+
+Chaque entrée remplace le bâtiment qui se trouve au point GPS indiqué (touche L dans le jeu pour copier la position).
+Champs possibles : etages, murs (une couleur par étage), style_fenetres, fer (noir, vert, blanc, bleu, brun, gris),
+balcon_angle (balcon filant sur les murs côté rue, garde-corps, colonnes), auvent_etage, faience_rdc, grilles_rdc,
+cage_escalier_brique ; "type": "mosquee" avec un minaret « faience » ; "annuler_mosquees" pour retirer une mosquée
+mal placée dans les données. Après une modification : tools\maj.bat.
+
+### Base « à la GTA » (décembre 2026)
+
+- **Voitures** : F près d'une voiture (garée ou qui roule) pour la prendre, F pour descendre. Z/S accélérer, freiner,
+  marche arrière ; Q/D tourner ; Espace frein à main (dérapage) ; Maj turbo ; K klaxon. Compteur en km/h et modèle.
+  Chocs contre les murs et les voitures, passants renversés qui se relèvent en râlant, passants qui s'écartent.
+- **Circulation** : citadines, berlines, SUV, pick-up Isuzu, utilitaires, louages, Renault 4L, camions Isuzu NPR,
+  bus SRTG sur les grands axes. Les voitures freinent et klaxonnent si on leur barre la route.
+- **Grands axes élargis** et moins de voitures garées pour pouvoir rouler.
+- **Trains SNCFT** sur les vraies voies, **passages à niveau** (barrières, feux, sonnerie) ; `?train` dans l'adresse
+  pour en faire passer un tout de suite.
+- **Chats errants** de toutes les robes, qui se battent parfois (nuage de poussière, miaulements).
+- **Marchands ambulants** avec charrette (figues de Barbarie, pastèques, ferraille, graines, beignets, jasmin) qui
+  crient en arabe tunisien ; passants qui papotent et râlent (web/js/repliques.js), sous-titres arabe + français.
+- **Sons** fabriqués par le navigateur ; de vrais enregistrements peuvent les remplacer (web/assets/sons/LISEZMOI.txt).
+- **Maison n° 55-57** refaite élément par élément ("modele": "detaillee" dans config/batiments_reels.json).

@@ -6,7 +6,12 @@ import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { loadTextures, applyMaterials, U } from "./materials.js";
 import { createAtmosphere } from "./atmosphere.js";
 import { initHud, updateHud } from "./hud.js";
-import { loadProps, addTileProps, dropTileProps, updateLod, updatePropMaterials, initLife, setLanes, updateLife, setPropsQuality } from "./props.js";
+import { loadProps, addTileProps, dropTileProps, updateLod, updatePropMaterials, initLife, setLanes, updateLife, setPropsQuality,
+  setBlocked, setPlayer, lanesList, walkersList } from "./props.js";
+import { initVehicles, toggleVehicle, updateVehicle, nearCarHint, honk, V } from "./vehicle.js";
+import { initCats, updateCats } from "./cats.js";
+import { initTrains, updateTrains } from "./train.js";
+import { setAmbience } from "./audio.js";
 import { satEnabled, satTexture, satCredit } from "./satellite.js";
 import { photosEnabled, togglePhoto, nextPhoto } from "./photos.js";
 
@@ -219,6 +224,7 @@ function drawMini() {
 
 // ---------- contrôles ----------
 const pos = new THREE.Vector2(), keys = new Set();
+let hudLast = {};
 let yaw = 2.4, pitch = 0.42, dist = 9, camD = 9, heading = 0, walkT = 0, explore = false;
 function goTo(x, y) { pos.set(x, y); for (const [id] of tiles) dropTile(id); }   // recherche d'adresse (touche T)
 function teleport(k) {
@@ -300,8 +306,14 @@ try {
 } catch (e) { console.warn("personnage : version simplifiée", e); initLife(null); }
 addEventListener("keydown", e => {
   if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT" || !mixer || e.repeat) return;
+  if (V.driving && e.code !== "KeyF" && e.code !== "KeyK" && e.code !== "KeyP" && e.code !== "KeyG" && e.code !== "KeyH" && e.code !== "KeyN") return;
   if (e.code === "Space") { e.preventDefault(); if (!sitting && !oneShot) { play("Jump_Full_Short", true, 0.1); jumpT = 0; } }
-  if (e.code === "KeyF" && !sitting) play("Unarmed_Melee_Attack_Punch_A", true, 0.1);
+  if (e.code === "KeyF" && !sitting) {
+    const r = toggleVehicle(pos, heading);              // monter / descendre d'une voiture (sinon : coup de poing)
+    if (r) { pos.set(r.x, r.y); if (r.heading != null) heading = r.heading; hero.visible = !V.driving; }
+    else play("Unarmed_Melee_Attack_Punch_A", true, 0.1);
+  }
+  if (e.code === "KeyK") honk();
   if (e.code === "KeyE" && !sitting) play("Interact", true);
   if (e.code === "KeyX" && !sitting) play("Unarmed_Melee_Attack_Kick", true, 0.1);
   if (e.code === "KeyC") { sitting = !sitting; play(sitting ? "Sit_Floor_Down" : "Sit_Floor_StandUp", true); }
@@ -310,6 +322,14 @@ addEventListener("keydown", e => {
   if (e.code === "KeyG") { quality = (quality + 1) % 3; try { localStorage.setItem("nc_qualite", quality); } catch (er) {} applyQuality(); atm.setQuality(quality); setPropsQuality(quality); }
   if (e.code === "KeyH") { if (e.shiftKey) atm.toggleFlow(); else atm.nextHour(); }
 });
+
+// ---------- conduite, chats, trains ----------
+setBlocked(blocked);
+initVehicles(scene, (x, y) => groundH(x, y), blocked, () => [...tiles.values()].filter(t => t.state === "ok"));
+initCats(scene, (x, y) => groundH(x, y), blocked, lanesList);
+initTrains(scene, (x, y) => groundH(x, y), world);
+let hintT = 0;
+window.__nc_pos = pos;                         // pour le débogage (console)
 
 // ---------- démarrage : attendre la tuile du héros ----------
 teleport("heros");
@@ -343,7 +363,9 @@ function loop(t) {
   if (keys.has("KeyA") || keys.has("KeyQ") || keys.has("ArrowLeft")) s -= 1;
   if (keys.has("KeyD") || keys.has("ArrowRight")) s += 1;
   if (stick) { f -= Math.max(-1, Math.min(1, stick.dy)); s += Math.max(-1, Math.min(1, stick.dx)); }
-  const busy = sitting || (oneShot && oneShot !== actions.Jump_Full_Short);
+  const drive = updateVehicle(dt, keys);
+  if (drive) { f = 0; s = 0; pos.set(drive.x, drive.y); hero.visible = false; }
+  const busy = sitting || (oneShot && oneShot !== actions.Jump_Full_Short) || !!drive;
   const moving = Math.hypot(f, s) > 0.1 && !busy;
   const running = explore || keys.has("ShiftLeft") || keys.has("ShiftRight");
   if (mixer && !oneShot && !sitting) {
@@ -364,10 +386,15 @@ function loop(t) {
   if (jumpT >= 0) { jumpT += dt; const tj = (jumpT - 0.25) / 0.6; jy = tj > 0 && tj < 1 ? Math.sin(Math.PI * tj) * 0.9 : 0; if (jumpT > 1.2) jumpT = -1; }
   const gz = groundH(pos.x, pos.y);
   hero.position.set(pos.x, gz + (mixer ? 0.12 : 0.3) + jy, -pos.y); hero.rotation.y = heading;
-  let dd = dist;
+  if (drive && !drag) {                                 // caméra derrière la voiture, comme dans GTA
+    const want = Math.atan2(-Math.cos(drive.ang), Math.sin(drive.ang));
+    let dy = want - yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); yaw += dy * Math.min(1, dt * (Math.abs(drive.v) > 1 ? 3 : 0.6));
+  }
+  const distEff = drive ? Math.max(dist, 9 + Math.abs(drive.v) * 0.12) : dist;
+  let dd = distEff;
   for (let k = 1; k <= 24; k++) {
     const tt = k / 24; if (1.6 + Math.sin(pitch) * dist * tt > 16) break;
-    if (inBuilding(pos.x + Math.sin(yaw) * Math.cos(pitch) * dist * tt, pos.y - Math.cos(yaw) * Math.cos(pitch) * dist * tt)) { dd = Math.max(2.2, dist * (k - 1) / 24 - 0.4); break; }
+    if (inBuilding(pos.x + Math.sin(yaw) * Math.cos(pitch) * distEff * tt, pos.y - Math.cos(yaw) * Math.cos(pitch) * distEff * tt)) { dd = Math.max(2.2, distEff * (k - 1) / 24 - 0.4); break; }
   }
   camD += (dd - camD) * Math.min(1, dt * (dd < camD ? 20 : 4));
   const cx = pos.x + Math.sin(yaw) * Math.cos(pitch) * camD, cy = pos.y - Math.cos(yaw) * Math.cos(pitch) * camD;
@@ -385,8 +412,23 @@ function loop(t) {
     atm.lamps.forEach((l, k) => { const v = near[k]; if (v) l.position.set(v[0], v[2] + 8.4, -v[1]); else l.position.set(0, -999, 0); });
     if (lifeDirty) { setLanes(okT); lifeDirty = false; }
   }
+  setPlayer({ x: pos.x, y: pos.y, driving: !!drive, speed: drive ? Math.abs(drive.v) : (moving ? 2 : 0) });
   updateLife(dt, pos.x, pos.y);
-  if ((hudT += dt) > 0.4) { hudT = 0; updateHud(pos.x, pos.y, [...tiles.values()].filter(t => t.state === "ok")); }
+  updateCats(dt, pos.x, pos.y, quality, { x: pos.x, y: pos.y, driving: !!drive, speed: drive ? Math.abs(drive.v) : (moving ? 3 : 0) });
+  updateTrains(dt, pos.x, pos.y);
+  if ((hintT += dt) > 0.3) {
+    hintT = 0; nearCarHint(pos);
+    const lanes = lanesList(); let roads = 0;
+    for (const l of lanes) { const p = l.pts[Math.floor(l.pts.length / 2)]; if (Math.hypot(p[0] - pos.x, p[1] - pos.y) < 120) roads += l.w / 8; }
+    setAmbience(pos.x, pos.y, Math.min(1, roads / 12), walkersList().length, U.uNight.value > 0.5);
+  }
+  if ((hudT += dt) > 0.4) {
+    hudT = 0;
+    const deg = r => ((r * 180 / Math.PI) % 360 + 360) % 360;
+    const moving = Math.hypot(pos.x - (hudLast.x ?? pos.x), pos.y - (hudLast.y ?? pos.y)) > 0.25; hudLast = { x: pos.x, y: pos.y };
+    try { updateHud(pos.x, pos.y, [...tiles.values()].filter(t => t.state === "ok"),
+      { heroBearing: deg(Math.atan2(Math.sin(heading), -Math.cos(heading))), camBearing: deg(Math.atan2(-Math.sin(yaw), Math.cos(yaw))), yaw, moving }); } catch (e) { console.error("hud", e); }
+  }
   updatePropMaterials();
   if ((slow += dt) > 0.3) {
     slow = 0; stream(pos.x, pos.y);
@@ -394,7 +436,7 @@ function loop(t) {
     if (n) { el.style.display = "block"; el.textContent = ""; const b = document.createElement("b"); b.textContent = n.p.type_fr || "Lieu"; el.append("À proximité · ", b, " " + n.p.nom + " · " + Math.round(n.d) + " m"); }
     else el.style.display = "none";
     const ok = [...tiles.values()].filter(t => t.state === "ok").length;
-    $("status").textContent = `${["Qualité rapide", "Qualité normale", "Qualité belle"][quality]} · ${atm.label()} · ${explore ? "Mode exploration · " : ""}x ${Math.round(pos.x)} · y ${Math.round(pos.y)} · alt. ${gz.toFixed(1)} m · ${ok} tuiles`;
+    ($("statusTxt") || $("status")).textContent = `${["Qualité rapide", "Qualité normale", "Qualité belle"][quality]} · ${atm.label()} · ${explore ? "Mode exploration · " : ""}x ${Math.round(pos.x)} · y ${Math.round(pos.y)} · alt. ${gz.toFixed(1)} m · ${ok} tuiles`;
   }
   drawMini();
   atm.render();

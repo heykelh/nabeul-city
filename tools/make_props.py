@@ -352,12 +352,131 @@ def phoenix():
     save("phoenix", {"Tronc": cat(trunk + [head]), "Feuilles": cat(fronds)})
 
 
+# ---------------------------------------------------------------- façades : balcons et ferronnerie (vus sur les photos de Nabeul)
+# repère : x le long du mur (centré sur la travée), y vers la rue, z vers le haut ; origine = nu du mur, au niveau du plancher
+def _bar(x0, y0, z0, x1, y1, z1, t=0.022):
+    m = trimesh.creation.box(extents=(max(abs(x1 - x0), t), max(abs(y1 - y0), t), max(abs(z1 - z0), t)))
+    return tr(m, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2)
+
+
+def _volute(cx, y, cz, r, t=0.014, n=10):
+    """petite volute de fer forgé (anneau de barreaux)"""
+    out = []
+    for k in range(n):
+        a0, a1 = 2 * math.pi * k / n, 2 * math.pi * (k + 1) / n
+        out.append(_bar(cx + r * math.cos(a0), y, cz + r * math.sin(a0), cx + r * math.cos(a1), y, cz + r * math.sin(a1), t))
+    return out
+
+
+def balcon_fer():
+    W_, D_ = 3.0, 0.85
+    slab = col(tr(trimesh.creation.box(extents=(W_, D_, 0.14)), 0, D_ / 2, -0.05), (226, 222, 212))
+    nez = col(tr(trimesh.creation.box(extents=(W_ + 0.06, 0.06, 0.06)), 0, D_ + 0.01, -0.1), (210, 206, 196))
+    fer = [_bar(-W_ / 2, D_ - 0.03, 0.02, W_ / 2, D_ - 0.03, 0.06, 0.04),            # lisse basse
+           _bar(-W_ / 2, D_ - 0.03, 0.98, W_ / 2, D_ - 0.03, 1.02, 0.05)]            # main courante
+    for sx in (-1, 1):                                                               # côtés
+        fer += [_bar(sx * W_ / 2, 0.02, 0.98, sx * W_ / 2, D_ - 0.03, 1.02, 0.045), _bar(sx * W_ / 2, 0.02, 0.02, sx * W_ / 2, D_ - 0.03, 0.06, 0.035)]
+        for yy in np.arange(0.1, D_ - 0.05, 0.13 if not LOD[0] else 0.4):
+            fer.append(_bar(sx * W_ / 2, yy, 0.05, sx * W_ / 2, yy, 0.99))
+    step = 0.12 if not LOD[0] else 0.36
+    for xx in np.arange(-W_ / 2 + 0.06, W_ / 2, step):
+        fer.append(_bar(xx, D_ - 0.03, 0.05, xx, D_ - 0.03, 0.99))
+    if not LOD[0]:
+        for cx in np.arange(-W_ / 2 + 0.3, W_ / 2, 0.6):                           # frise de volutes
+            fer += _volute(cx, D_ - 0.03, 0.8, 0.1)
+    save("balcon_fer", {"Details": cat([slab, nez]), "Fer": col(cat(fer), (255, 255, 255))})
+
+
+def eucalyptus():
+    """grand eucalyptus (15 m) : tronc clair qui se divise, houppier irrégulier vert-gris"""
+    g = np.random.default_rng(21)
+    trunk = []
+    t = trimesh.creation.cylinder(radius=0.45, height=5.0, sections=10 if not LOD[0] else 6); tr(t, 0, 0, 2.5); trunk.append(col(t, (176, 164, 140)))
+    leaves = []
+    for k in range(5):
+        a = 2 * math.pi * k / 5 + g.uniform(-0.3, 0.3); L = g.uniform(4.5, 6.5)
+        br = trimesh.creation.cylinder(radius=0.22, height=L, sections=8 if not LOD[0] else 5)
+        rot(br, math.radians(g.uniform(22, 38)), (-math.sin(a), math.cos(a), 0))
+        tr(br, math.cos(a) * L * 0.25, math.sin(a) * L * 0.25, 5.0 + L * 0.45); trunk.append(col(br, (184, 172, 148)))
+        for j in range(3 if not LOD[0] else 1):
+            r_ = g.uniform(2.0, 3.0)
+            bl = trimesh.creation.icosphere(subdivisions=2 if not LOD[0] else 1, radius=r_)
+            bl.vertices *= [1.0, 1.0, 0.8]
+            tr(bl, math.cos(a) * g.uniform(2.5, 4.5) + g.uniform(-1, 1), math.sin(a) * g.uniform(2.5, 4.5) + g.uniform(-1, 1), g.uniform(9.5, 13.5))
+            leaves.append(shade_leaves(bl, (88, 120, 70), 16, k * 7 + j))
+    save("eucalyptus", {"Tronc": cat(trunk), "Feuilles": cat(leaves)})
+
+
+def garde_corps():
+    """garde-corps seul (3 m) en fer forgé à cœurs et volutes, pour les balcons filants faits sur mesure"""
+    W_ = 3.0
+    fer = [_bar(-W_ / 2, 0, 0.0, W_ / 2, 0, 0.05, 0.045), _bar(-W_ / 2, 0, 1.0, W_ / 2, 0, 1.05, 0.055),
+           _bar(-W_ / 2, 0, 0.2, W_ / 2, 0, 0.23, 0.03), _bar(-W_ / 2, 0, 0.82, W_ / 2, 0, 0.85, 0.03)]
+    for xx in np.arange(-W_ / 2, W_ / 2 + 0.01, 0.75):
+        fer.append(_bar(xx, 0, 0, xx, 0, 1.05, 0.05))                       # montants
+    step = 0.11 if not LOD[0] else 0.35
+    for xx in np.arange(-W_ / 2 + 0.05, W_ / 2, step):
+        fer.append(_bar(xx, 0, 0.03, xx, 0, 0.2, 0.018)); fer.append(_bar(xx, 0, 0.85, xx, 0, 1.0, 0.018))
+    if not LOD[0]:
+        for cx in np.arange(-W_ / 2 + 0.375, W_ / 2, 0.75):                # cœurs et volutes entre les montants
+            fer += _volute(cx - 0.11, 0, 0.62, 0.11) + _volute(cx + 0.11, 0, 0.62, 0.11) + _volute(cx, 0, 0.36, 0.13)
+            fer.append(_bar(cx, 0, 0.23, cx, 0, 0.82, 0.02))
+    save("garde_corps", {"Fer": col(cat(fer), (255, 255, 255))})
+
+
+def balcon_blanc():
+    """balcon à balustres blancs, style des résidences et hôtels de Hammamet / Yasmine"""
+    W_, D_ = 3.0, 0.95
+    parts = [tr(trimesh.creation.box(extents=(W_, D_, 0.16)), 0, D_ / 2, -0.06),
+             tr(trimesh.creation.box(extents=(W_ + 0.04, 0.14, 0.08)), 0, D_ - 0.07, 0.95),
+             tr(trimesh.creation.box(extents=(W_, 0.16, 0.08)), 0, D_ - 0.08, 0.06)]
+    for sx in (-1, 1):
+        parts.append(tr(trimesh.creation.box(extents=(0.14, D_, 1.0)), sx * (W_ / 2 - 0.07), D_ / 2, 0.5))
+    step = 0.16 if not LOD[0] else 0.45
+    for xx in np.arange(-W_ / 2 + 0.22, W_ / 2 - 0.15, step):
+        b = trimesh.creation.cylinder(radius=0.045, height=0.82, sections=8 if not LOD[0] else 4)
+        parts.append(tr(b, xx, D_ - 0.08, 0.51))
+    save("balcon_blanc", {"Details": col(cat(parts), (240, 238, 232))})
+
+
+def grille_fer():
+    """grille de fenêtre en fer forgé : cadre, barreaux, volutes en haut et au milieu (1,15 x 1,45 m)"""
+    W_, Hh, y = 1.15, 1.45, 0.07
+    fer = [_bar(-W_ / 2, y, 0, W_ / 2, y, 0.03, 0.035), _bar(-W_ / 2, y, Hh - 0.03, W_ / 2, y, Hh, 0.035),
+           _bar(-W_ / 2, y, 0, -W_ / 2 + 0.03, y, Hh, 0.035), _bar(W_ / 2 - 0.03, y, 0, W_ / 2, y, Hh, 0.035),
+           _bar(-W_ / 2, y, Hh * 0.5, W_ / 2, y, Hh * 0.5 + 0.025, 0.03)]
+    for xx in np.arange(-W_ / 2 + 0.13, W_ / 2 - 0.05, 0.13 if not LOD[0] else 0.29):
+        fer.append(_bar(xx, y, 0.02, xx, y, Hh - 0.02, 0.018))
+    for k in range(0, 7):                                     # pieds-de-biche (attaches au mur)
+        pass
+    for sx in (-1, 1):
+        fer.append(_bar(sx * (W_ / 2 - 0.02), 0, 0.1, sx * (W_ / 2 - 0.02), y, 0.13, 0.03))
+        fer.append(_bar(sx * (W_ / 2 - 0.02), 0, Hh - 0.13, sx * (W_ / 2 - 0.02), y, Hh - 0.1, 0.03))
+    if not LOD[0]:
+        for cx in np.arange(-W_ / 2 + 0.2, W_ / 2 - 0.1, 0.26):
+            fer += _volute(cx, y + 0.005, Hh * 0.5 + 0.12, 0.085)
+            fer += _volute(cx, y + 0.005, Hh - 0.13, 0.07)
+    save("grille_fer", {"Fer": col(cat(fer), (255, 255, 255))})
+
+
+def grille_simple():
+    """grille à barreaux droits (rez-de-chaussée, médina, maisons modestes)"""
+    W_, Hh, y = 1.1, 1.4, 0.06
+    fer = [_bar(-W_ / 2, y, 0, W_ / 2, y, 0.03, 0.03), _bar(-W_ / 2, y, Hh - 0.03, W_ / 2, y, Hh, 0.03),
+           _bar(-W_ / 2, y, 0.45, W_ / 2, y, 0.47, 0.025), _bar(-W_ / 2, y, 0.95, W_ / 2, y, 0.97, 0.025)]
+    for xx in np.arange(-W_ / 2 + 0.03, W_ / 2, 0.11 if not LOD[0] else 0.27):
+        fer.append(_bar(xx, y, 0, xx, y, Hh, 0.02))
+    for sx in (-1, 1):
+        fer.append(_bar(sx * W_ / 2, 0, 0.1, sx * W_ / 2, y, 0.12, 0.03))
+    save("grille_simple", {"Fer": col(cat(fer), (255, 255, 255))})
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     print("Modèles ->", OUT)
     for lod in ("", "_lo"):
         LOD[0] = lod
-        palm(); washingtonia(); phoenix(); ficus(); tree(); bush(); araucaria(); car(); lamp2(); olive(); cypress(); pylone(); panneau()
+        palm(); washingtonia(); phoenix(); ficus(); tree(); bush(); araucaria(); car(); lamp2(); olive(); cypress(); pylone(); panneau(); balcon_fer(); balcon_blanc(); grille_fer(); grille_simple(); garde_corps(); eucalyptus()
 
 
 if __name__ == "__main__":
