@@ -1,7 +1,36 @@
-# Mettre Nabeul City en ligne (Vercel + Cloudflare R2)
+# Mettre Nabeul City en ligne
 
-La carte complète pèse environ 1,5 Go et compte des milliers de fichiers : c'est trop pour Vercel en gratuit
-(100 Mo de fichiers par déploiement). On sépare donc :
+## Méthode recommandée, sans carte bancaire : jeu sur Vercel, carte sur Cloudflare Pages
+
+La carte complète (~1,4 Go, quelques milliers de fichiers) est trop lourde pour Vercel en gratuit (100 Mo par déploiement)
+et pour GitHub. Cloudflare Pages l'accepte gratuitement, sans carte bancaire : jusqu'à 20 000 fichiers et 25 Mo par fichier.
+
+### A. Cloudflare Pages pour la carte (une fois)
+
+1. Crée un compte gratuit sur **dash.cloudflare.com** (adresse e-mail seulement).
+2. Installe **Node.js** (version LTS, nodejs.org) : il fournit `npx`.
+3. Dans ton dossier, lance :
+   ```
+   python tools\deploy.py --zone nabeul_city
+   ```
+   La première fois, `wrangler` ouvre le navigateur pour te connecter à Cloudflare, puis demande de créer le projet
+   `nabeul-city-carte` : accepte. L'envoi initial prend un moment ; les fois suivantes, seuls les fichiers modifiés partent.
+4. À la fin, le script affiche l'adresse de la carte : `https://nabeul-city-carte.pages.dev/`.
+
+### B. Vercel relié à GitHub pour le jeu
+
+Voir la section 3 plus bas, avec `NC_MONDE_URL = https://nabeul-city-carte.pages.dev/`.
+
+### Republier
+
+- Le jeu : `git add . ; git commit -m "maj" ; git push` (Vercel republie tout seul).
+- La carte (après `maj.bat`) : `python tools\deploy.py --zone nabeul_city`.
+
+---
+
+## Autre méthode : Cloudflare R2 (peut demander une carte bancaire)
+
+Utilise `python tools\deploy.py --zone nabeul_city --hebergeur r2` et les étapes ci-dessous.
 
 | Quoi | Où | Taille | Prix |
 |---|---|---|---|
@@ -39,7 +68,22 @@ sans rien effacer :
 (Attention aux virgules : chaque ligne sauf la dernière du fichier se termine par une virgule.)
 Ces clés R2 ne quittent jamais ton PC : ni le site, ni GitHub, ni le jeu local ne les reçoivent.
 
-## 3. Vercel (une seule fois)
+## 3. Vercel relié à GitHub (recommandé)
+
+Le code est sur GitHub (sans la carte ni les clés, grâce au `.gitignore`), et Vercel republie le site tout seul à chaque `git push`.
+
+1. Sur **vercel.com** : **Add New → Project → Import Git Repository**, choisis `heykelh/nabeul-city`.
+2. Ne touche pas aux réglages de construction : `vercel.json` les fournit (aucun framework, dossier publié `web`).
+3. **Environment Variables**, ajoute :
+   - `NC_MONDE_URL` = l'adresse publique R2 (`https://pub-….r2.dev`)
+   - `NC_ESRI_API_KEY` = ta clé Esri
+   - `NC_MAPILLARY_TOKEN` = ton jeton Mapillary
+4. **Deploy**. Ensuite, chaque `git push` republie le site.
+
+La carte, elle, s'envoie toujours sur R2 avec `python tools\deploy.py --zone nabeul_city` (seulement ce qui a changé).
+Tu peux ignorer l'étape `npx vercel deploy dist --prod` ci-dessous : c'est l'autre méthode, sans GitHub.
+
+## 3 bis. Vercel sans GitHub (autre méthode)
 
 1. Crée un compte sur **vercel.com** (gratuit, connexion possible avec GitHub).
 2. Installe **Node.js** (version LTS) depuis nodejs.org : il fournit la commande `npx`.

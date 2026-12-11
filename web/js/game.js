@@ -2,8 +2,10 @@
 // Monde : web/world/<zone>/ (produit par pipeline/build.py). Choix de la zone : index.html?monde=nabeul
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { loadTextures, applyMaterials, U } from "./materials.js";
 import { createAtmosphere } from "./atmosphere.js";
+import { initHud, updateHud } from "./hud.js";
 import { loadProps, addTileProps, dropTileProps, updateLod, updatePropMaterials, initLife, setLanes, updateLife, setPropsQuality } from "./props.js";
 import { satEnabled, satTexture, satCredit } from "./satellite.js";
 import { photosEnabled, togglePhoto, nextPhoto } from "./photos.js";
@@ -65,12 +67,13 @@ const nose = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.1), mat(0xb07a50
 [body, head, cap, legL, legR, nose].forEach(m => { m.castShadow = true; hero.add(m); });
 scene.add(hero);
 
-let lodT = 9, lifeDirty = true;
+let lodT = 9, lifeDirty = true, hudT = 0;
+initHud(world, base, goTo);
 const focusV = new THREE.Vector3();
 await loadProps(scene, (x, y) => groundH(x, y), quality);
 
 // ---------- tuiles ----------
-const loader = new GLTFLoader();
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);   // tuiles compressées par gltfpack
 const tiles = new Map();   // id -> {state, group, data, grid, ground[]}
 let inflight = 0;
 const tileOf = (x, y) => `t_${Math.floor(x / S)}_${Math.floor(y / S)}`;
@@ -217,13 +220,14 @@ function drawMini() {
 // ---------- contrôles ----------
 const pos = new THREE.Vector2(), keys = new Set();
 let yaw = 2.4, pitch = 0.42, dist = 9, camD = 9, heading = 0, walkT = 0, explore = false;
+function goTo(x, y) { pos.set(x, y); for (const [id] of tiles) dropTile(id); }   // recherche d'adresse (touche T)
 function teleport(k) {
   const p = world.points_de_depart[k]; pos.set(p.x, p.y);
   for (const [id] of tiles) dropTile(id);
 }
 $("tp").addEventListener("change", e => { teleport(e.target.value); e.target.blur(); });
 addEventListener("keydown", e => {
-  if (e.target.tagName === "SELECT") return;
+  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
   keys.add(e.code);
   if (e.code === "KeyR") teleport($("tp").value);
   if (e.code === "KeyV") explore = !explore;
@@ -275,7 +279,7 @@ try {
   initLife(g);                                   // passants (même modèle, vêtements de couleurs variées) et circulation
 } catch (e) { console.warn("personnage : version simplifiée", e); initLife(null); }
 addEventListener("keydown", e => {
-  if (e.target.tagName === "SELECT" || !mixer || e.repeat) return;
+  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT" || !mixer || e.repeat) return;
   if (e.code === "Space") { e.preventDefault(); if (!sitting && !oneShot) { play("Jump_Full_Short", true, 0.1); jumpT = 0; } }
   if (e.code === "KeyF" && !sitting) play("Unarmed_Melee_Attack_Punch_A", true, 0.1);
   if (e.code === "KeyE" && !sitting) play("Interact", true);
@@ -303,6 +307,8 @@ await new Promise(res => {
   };
   tick();
 });
+$("lmsg").textContent = "Préparation de l'affichage…";
+try { await renderer.compileAsync(scene, camera); } catch (e) {}   // shaders compilés pendant l'écran de chargement, pas en jouant
 $("load").style.opacity = 0; setTimeout(() => $("load").remove(), 650);
 
 // ---------- boucle ----------
@@ -360,6 +366,7 @@ function loop(t) {
     if (lifeDirty) { setLanes(okT); lifeDirty = false; }
   }
   updateLife(dt, pos.x, pos.y);
+  if ((hudT += dt) > 0.4) { hudT = 0; updateHud(pos.x, pos.y, [...tiles.values()].filter(t => t.state === "ok")); }
   updatePropMaterials();
   if ((slow += dt) > 0.3) {
     slow = 0; stream(pos.x, pos.y);

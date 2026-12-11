@@ -213,6 +213,13 @@ export function applyMaterials(root, sat = null) {
     if (!o.isMesh) return;
     const n = o.name || "";
     let mat = null;
+    if (/^Batiments/.test(n) && !o.geometry.attributes._facade && o.geometry.attributes.uv1 && o.geometry.attributes.uv2) {
+      // coordonnées de façade stockées dans TEXCOORD_1/2 (compatibles avec la compression) : on les regroupe en vec4
+      const a1 = o.geometry.attributes.uv1, a2 = o.geometry.attributes.uv2, f = new Float32Array(a1.count * 4);
+      for (let i = 0; i < a1.count; i++) { f[i * 4] = a1.getX(i); f[i * 4 + 1] = a1.getY(i); f[i * 4 + 2] = a2.getX(i); f[i * 4 + 3] = a2.getY(i); }
+      o.geometry.setAttribute("_facade", new THREE.BufferAttribute(f, 4));
+      o.geometry.deleteAttribute("uv1"); o.geometry.deleteAttribute("uv2");
+    }
     if (/^(Littoral|Ecume)/.test(n)) mat = special(n.startsWith("Littoral") ? "Littoral" : "Ecume");
     else if (/^Batiments/.test(n)) mat = make(o.geometry.attributes._facade ? 4 : 1, "chaux", 4, sat);
     else if (/^(Murs|Villas)/.test(n)) mat = make(1, "chaux", 4);

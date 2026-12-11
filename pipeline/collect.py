@@ -21,7 +21,7 @@ except Exception:
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CFG = json.load(open(os.path.join(ROOT, "config", "world.json"), encoding="utf-8"))
-TYPES = ["building", "building_part", "place", "segment", "infrastructure", "land", "land_use", "land_cover", "water"]
+TYPES = ["building", "building_part", "place", "segment", "infrastructure", "land", "land_use", "land_cover", "water", "division_area", "address"]
 # FABDEM : Copernicus sans bâtiments ni arbres (terrain nu), CC BY-NC-SA 4.0, usage non commercial seulement.
 # Archives de 10° x 10° ; GDAL lit juste la tuile 1° utile à l'intérieur du zip, sans tout télécharger.
 FABDEM = "https://data.bris.ac.uk/datasets/25wfy0f9ukoge2gs7a5mqpq2j7/{ns}{la10:02d}{ew}{lo10:03d}-{ns2}{la10b:02d}{ew2}{lo10b:03d}_FABDEM_V1-0.zip"
@@ -193,6 +193,9 @@ def osm_lieux(bbox, out, force):
   nwr["memorial"]({bb});
   nwr["leisure"~"^(park|garden|stadium|marina)$"]["name"]({bb});
   nwr["shop"="mall"]({bb});
+  node["place"~"^(suburb|neighbourhood|quarter|village|town|hamlet|city_block)$"]({bb});
+  way["place"~"^(suburb|neighbourhood|quarter)$"]({bb});
+  relation["boundary"="administrative"]["admin_level"~"^(7|8|9|10)$"]({bb});
 );
 out tags geom;"""
     data = urllib.parse.urlencode({"data": q}).encode()

@@ -1,0 +1,13 @@
+data/
+web/world/
+dist/
+unreal/
+*.zip
+dist_carte/
+# le site en ligne n'est que du HTML/JS : on cache les scripts Python, sinon Vercel croit à une appli Python
+requirements.txt
+pyproject.toml
+*.py
+pipeline/
+config/
+docs/

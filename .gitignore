@@ -21,3 +21,6 @@ config/secrets.json
 web/config.local.js
 dist/
 data/.deploy_*
+dist_carte/
+node_modules/
+package-lock.json

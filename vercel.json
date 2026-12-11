@@ -1,0 +1,9 @@
+{
+  "buildCommand": "node tools/vercel_config.mjs",
+  "outputDirectory": "web",
+  "installCommand": "",
+  "framework": null,
+  "headers": [
+    { "source": "/assets/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=604800" }] }
+  ]
+}

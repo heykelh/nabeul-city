@@ -526,6 +526,65 @@ def load_world(raw, zone_bbox):
     for op in W.get("osm_places", []):          # noms OpenStreetMap absents d'Overture
         if not any(abs(p_["x"] - op["x"]) < 30 and abs(p_["y"] - op["y"]) < 30 and p_["nom"] == op["nom"] for p_ in W["places"]):
             W["places"].append(op)
+    # --- quartiers (affichés quand on y entre) : polygones Overture/OSM, sinon points nommés (le plus proche)
+    W["quartiers"] = []
+
+    def add_q(nom, niveau, g):
+        if not nom or g is None or g.is_empty:
+            return
+        if g.geom_type in ("Polygon", "MultiPolygon"):
+            g = g.simplify(4)
+            for pg in getattr(g, "geoms", [g]):
+                if pg.area > 2000:
+                    W["quartiers"].append({"nom": nom, "niveau": niveau, "aire": round(pg.area),
+                                           "poly": [[round(x_, 1), round(y_, 1)] for x_, y_ in pg.exterior.coords]})
+        else:
+            c_ = g.centroid
+            W["quartiers"].append({"nom": nom, "niveau": niveau, "x": round(c_.x, 1), "y": round(c_.y, 1)})
+
+    for f in feats("division_area"):
+        p_ = f["properties"]
+        if p_.get("subtype") not in ("neighborhood", "microhood", "macrohood", "locality", "localadmin"):
+            continue
+        nm_ = (p_.get("names") or {}).get("primary")
+        try:
+            add_q(nm_, p_.get("subtype"), P(to_local(shape(f["geometry"]))))
+        except Exception:
+            pass
+    fo = os.path.join(raw, "osm_lieux.json")
+    if os.path.exists(fo):
+        for el in json.load(open(fo, encoding="utf-8")).get("elements", []):
+            t_ = el.get("tags") or {}
+            nm_ = t_.get("name:fr") or t_.get("name")
+            if t_.get("place") and el["type"] == "node":
+                add_q(nm_, t_["place"], Point(*xy(el["lon"], el["lat"])))
+            elif (t_.get("place") or t_.get("boundary") == "administrative") and el.get("geometry") or el.get("members"):
+                pts = [xy(q_["lon"], q_["lat"]) for q_ in el.get("geometry") or []]
+                if el["type"] == "relation":
+                    polys = [Polygon([xy(q_["lon"], q_["lat"]) for q_ in m_["geometry"]]) for m_ in el.get("members", [])
+                             if m_.get("role") == "outer" and len(m_.get("geometry") or []) >= 4]
+                    if polys and (t_.get("place") or t_.get("boundary") == "administrative"):
+                        add_q(nm_, t_.get("place") or f"admin{t_.get('admin_level')}", P(unary_union(polys)))
+                elif len(pts) >= 4 and pts[0] == pts[-1] and t_.get("place"):
+                    add_q(nm_, t_["place"], P(Polygon(pts)))
+    for q_ in json.load(open(os.path.join(ROOT, "config", "hauteurs.json"), encoding="utf-8")).get("quartiers", []):
+        if not any(z_["nom"] == q_["nom"] for z_ in W["quartiers"]):
+            x_, y_ = xy(*q_["centre"])
+            W["quartiers"].append({"nom": q_["nom"], "niveau": "config", "x": round(float(x_), 1), "y": round(float(y_), 1)})
+    print(f"  quartiers : {sum(1 for z_ in W['quartiers'] if 'poly' in z_)} contours, {sum(1 for z_ in W['quartiers'] if 'x' in z_)} points nommés")
+    # --- adresses (numéros de rue) Overture, si la zone en a
+    W["adresses"] = []
+    for f in feats("address"):
+        p_ = f["properties"]
+        if f["geometry"]["type"] != "Point":
+            continue
+        rue = p_.get("street") or ""
+        num = p_.get("number") or ""
+        if rue:
+            x_, y_ = xy(*f["geometry"]["coordinates"][:2])
+            W["adresses"].append([f"{num} {rue}".strip(), round(float(x_), 1), round(float(y_), 1)])
+    if W["adresses"]:
+        print(f"  adresses : {len(W['adresses'])}")
     # --- monuments faits sur mesure (config/monuments.json)
     W["monuments"] = []
     fm = os.path.join(ROOT, "config", "monuments.json")
@@ -610,7 +669,8 @@ def prism(poly, z0, h, wall, parapet=True, floor0=None, facade=None):
     c[m.face_normals[:, 2] > 0.9] = [*COL["Toits"], a]
     m.visual.face_colors = c
     m.unmerge_vertices()  # un sommet par face : normales exactes et nettes pour les fenêtres du shader
-    m.vertex_attributes["_facade"] = facade_coords(m, poly, floor0, facade)
+    fc_ = facade_coords(m, poly, floor0, facade)
+    m.vertex_attributes["_fa"] = fc_[:, :2].copy(); m.vertex_attributes["_fb"] = fc_[:, 2:].copy()   # -> TEXCOORD_1 / TEXCOORD_2
     parts = [m]
     if parapet and poly.area > 60:
         ring = poly.difference(poly.buffer(-0.35))
@@ -620,7 +680,8 @@ def prism(poly, z0, h, wall, parapet=True, floor0=None, facade=None):
                 p.apply_translation([0, 0, z0 + h])
                 p = color(p, wall)
                 p.unmerge_vertices()
-                p.vertex_attributes["_facade"] = np.full((len(p.vertices), 4), -1.0, np.float32)  # acrotère : mur nu
+                p.vertex_attributes["_fa"] = np.full((len(p.vertices), 2), -1.0, np.float32)  # acrotère : mur nu
+                p.vertex_attributes["_fb"] = np.full((len(p.vertices), 2), -1.0, np.float32)
                 parts.append(p)
             except Exception:
                 pass
@@ -1200,6 +1261,51 @@ def landmark(lm, rnd):
     return out
 
 
+def _gltfpack():
+    import shutil
+    for c in (os.path.join(ROOT, "node_modules", ".bin", "gltfpack.cmd"), os.path.join(ROOT, "node_modules", ".bin", "gltfpack"),
+              shutil.which("gltfpack")):
+        if c and os.path.exists(c):
+            return c
+    return None
+
+
+GLTFPACK = None
+
+
+def finish_glb(path):
+    """1) les coordonnées de façade (_fa, _fb) deviennent TEXCOORD_1/2, attributs standard conservés par les outils glTF ;
+    2) si gltfpack est installé (npm install gltfpack), compression meshopt : tuiles 4 à 6 fois plus légères,
+    chargement bien plus rapide (et carte en ligne bien plus petite)."""
+    import struct
+    global GLTFPACK
+    data = open(path, "rb").read()
+    jlen = struct.unpack_from("<I", data, 12)[0]
+    js = json.loads(data[20:20 + jlen])
+    for m in js.get("meshes", []):
+        for pr in m.get("primitives", []):
+            at = pr.get("attributes", {})
+            if "_fa" in at:
+                at["TEXCOORD_1"] = at.pop("_fa")
+            if "_fb" in at:
+                at["TEXCOORD_2"] = at.pop("_fb")
+    jb = json.dumps(js, separators=(",", ":")).encode()
+    jb += b" " * ((4 - len(jb) % 4) % 4)
+    rest = data[20 + jlen:]
+    out = struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(jb) + len(rest)) + struct.pack("<II", len(jb), 0x4E4F534A) + jb + rest
+    open(path, "wb").write(out)
+    if GLTFPACK is None:
+        GLTFPACK = _gltfpack() or ""
+    if GLTFPACK:
+        import subprocess
+        tmp = path + ".tmp.glb"
+        r = subprocess.run([GLTFPACK, "-i", path, "-o", tmp, "-cc", "-kn", "-km", "-kv", "-noq"], capture_output=True, text=True)
+        if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+            os.replace(tmp, path)
+        elif os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def street_object(o, x, y, rnd, road_dir, facade):
     """modèle simple d'un objet urbain réel (position Mapillary). road_dir : (ux, uy, distance) de la rue la plus proche."""
     z = float(H(x, y))
@@ -1295,7 +1401,7 @@ def _build_tile(args):
         return None
 
     # --- rues
-    roads, tracks, sidew, road_lines = [], [], [], []
+    roads, tracks, sidew, road_lines, named_lines = [], [], [], [], []
     for k in q(G["road_tree"], TB):
         g, cls, nm, unpaved = W["roads"][k]
         w = ROAD_W.get(cls, 4)
@@ -1303,6 +1409,8 @@ def _build_tile(args):
         if cls in URBAN_ROADS and not unpaved:
             sidew.append(g.buffer(w / 2 + 1.8, cap_style=2, join_style=1))
         road_lines.append((g, cls))
+        if nm:
+            named_lines.append((g, nm))
     road_u = P(unary_union(roads).intersection(land)) if roads else Polygon()
     track_u = P(unary_union(tracks).intersection(land).difference(road_u)) if tracks else Polygon()
     all_roads = P(road_u.union(track_u))
@@ -1805,7 +1913,9 @@ def _build_tile(args):
         scene.add_geometry(m, node_name=name, geom_name=name)
         nfaces += len(m.faces)
     tid = f"t_{i}_{j}"
-    scene.export(os.path.join(outdir, "tiles", tid + ".glb"), file_type="glb", include_normals=True)
+    gpath = os.path.join(outdir, "tiles", tid + ".glb")
+    scene.export(gpath, file_type="glb", include_normals=True)
+    finish_glb(gpath)
     # relief local de la tuile (51 x 51 points, pas de 10 m) pour poser le personnage
     gxs = x0 + np.arange(0, S + 0.1, GRID)
     gys = y0 + np.arange(0, S + 0.1, GRID)
@@ -1829,7 +1939,10 @@ def _build_tile(args):
             if part.geom_type == "LineString" and part.length > 25:
                 voies.append([ROAD_W.get(cls, 5), [[round(x_, 1), round(y_, 1)] for x_, y_ in part.simplify(1.0).coords]])
     json.dump({"id": tid, "x0": x0, "y0": y0, "taille": S, "pas_relief": GRID, "n": len(gxs),
-               "relief_dm": hm.ravel().tolist(), "collisions": foots, "objets": props_, "voies": voies},
+               "relief_dm": hm.ravel().tolist(), "collisions": foots, "objets": props_, "voies": voies,
+               "rues": [[nm_, [[round(x_, 1), round(y_, 1)] for x_, y_ in pt_.simplify(2.0).coords]]
+                        for g_, nm_ in named_lines for pt_ in getattr(g_.intersection(T), "geoms", [g_.intersection(T)])
+                        if pt_.geom_type == "LineString" and pt_.length > 3]},
               open(os.path.join(outdir, "tiles", tid + ".json"), "w"), separators=(",", ":"))
     return {"id": tid, "i": i, "j": j, "faces": nfaces, "batiments": len(blds),
             "ko": round(os.path.getsize(os.path.join(outdir, "tiles", tid + ".glb")) / 1024)}
@@ -1878,6 +1991,16 @@ def minimap(W, path, ext, mpp):
 
 
 # ============================================================ principal
+def rues_index(W):
+    """une entrée par nom de rue : le milieu de son plus long tronçon (pour la recherche d'adresse dans le jeu)"""
+    best = {}
+    for g, cls, nm, unp in W["roads"]:
+        if nm and (nm not in best or g.length > best[nm].length):
+            best[nm] = g
+    return [[nm, round(g.interpolate(0.5, normalized=True).x, 1), round(g.interpolate(0.5, normalized=True).y, 1)]
+            for nm, g in sorted(best.items())]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zone", default="nabeul_city", choices=CFG["zones"])
@@ -2008,6 +2131,8 @@ def main():
         "taille_tuile_m": S, "emprise": [x0, y0, x1, y1], "minimap": {"fichier": "minimap.jpg", "emprise": [x0, y0, x1, y1]},
         "points_de_depart": spawns, "tuiles": sorted(res, key=lambda r: (r["i"], r["j"])),
         "lieux": [p for p in W["places"] if x0 <= p["x"] <= x1 and y0 <= p["y"] <= y1],
+        "quartiers": W.get("quartiers", []),
+        "rues_index": rues_index(W),
         "stats": {"batiments": len(W["buildings"]), "hauteur_connue": known, "lieux": len(W["places"]),
                   "tuiles": len(res), "taille_mo": round(sum(r["ko"] for r in res) / 1024, 1),
                   "duree_s": round(time.time() - t0)},
@@ -2016,6 +2141,8 @@ def main():
     }
     json.dump(world, open(os.path.join(out, "world.json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
     print(json.dumps(world["stats"], ensure_ascii=False))
+    if W.get("adresses"):
+        json.dump(W["adresses"], open(os.path.join(out, "adresses.json"), "w", encoding="utf-8"), ensure_ascii=False)
     if W.get("liste_mosquees"):
         with open(os.path.join(out, "mosquees.txt"), "w", encoding="utf-8") as f_:
             f_.write("Mosquées de la carte (envoie une photo de celles que tu veux voir exactement comme en vrai)\n\n")

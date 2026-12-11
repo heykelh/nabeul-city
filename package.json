@@ -1,0 +1,8 @@
+{
+  "name": "nabeul-city",
+  "private": true,
+  "description": "Outils Node facultatifs : gltfpack compresse les tuiles de la carte (4 à 6 fois plus légères).",
+  "devDependencies": {
+    "gltfpack": "^1.3.0"
+  }
+}

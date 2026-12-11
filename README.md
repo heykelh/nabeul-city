@@ -201,3 +201,20 @@ Caméra : souris vers le bas pour lever les yeux (jusqu'au sommet d'un minaret),
 ## Mettre en ligne
 
 Voir `docs/DEPLOIEMENT.md` : le jeu sur Vercel, la carte sur Cloudflare R2, avec `tools/deploy.py`.
+
+## Se repérer et se déplacer
+
+- **Nom du quartier** en grand quand on y entre, **nom de la rue** en bas à gauche. Les quartiers viennent d'Overture
+  (`division_area`) et d'OpenStreetMap (lieux-dits, limites administratives), sinon de `config/hauteurs.json`.
+- **Touche T : aller à…** une adresse, une rue, un lieu, un quartier, des coordonnées GPS (`36.4513, 10.7356`) ou un lien
+  Google Maps (`…@36.45,10.73…`). Si la carte ne connaît pas l'adresse, le jeu demande à OpenStreetMap (Nominatim).
+- **Photos réelles des lieux importants** (une fois, internet requis) : `python tools/photos_lieux.py --zone nabeul_city`.
+  Photos libres seulement (Wikimedia Commons, sinon Mapillary), avec auteur et licence affichés dans le jeu.
+- Construire un petit coin pour tester : `python pipeline/build.py --zone nabeul_city --only 2 --centre=-812,583`
+  (le signe `=` est nécessaire quand le premier nombre est négatif).
+
+## Chargement plus rapide
+
+Si Node.js est installé, `maj.bat` installe une fois `gltfpack` (`npm install`) et chaque tuile est compressée (meshopt) :
+4 à 6 fois plus légère, chargement beaucoup plus rapide, et carte en ligne 5 fois plus petite. Sans Node.js, tout marche
+quand même, juste plus lentement. Les shaders sont compilés pendant l'écran de chargement.

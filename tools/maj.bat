@@ -4,6 +4,7 @@ REM Usage : tools\maj.bat [zone]     (zone par defaut : nabeul_city ; plus rapid
 cd /d "%~dp0.."
 set ZONE=%1
 if "%ZONE%"=="" set ZONE=nabeul_city
+where npm >nul 2>nul && if not exist node_modules\.bin\gltfpack.cmd call npm install --no-audit --no-fund --silent
 python tools\make_facades.py || goto :err
 python tools\make_monuments.py || goto :err
 python tools\make_props.py || goto :err
