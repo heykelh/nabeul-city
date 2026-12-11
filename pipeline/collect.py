@@ -196,6 +196,8 @@ def osm_lieux(bbox, out, force):
   node["place"~"^(suburb|neighbourhood|quarter|village|town|hamlet|city_block)$"]({bb});
   way["place"~"^(suburb|neighbourhood|quarter)$"]({bb});
   relation["boundary"="administrative"]["admin_level"~"^(7|8|9|10)$"]({bb});
+  way["power"="line"]({bb});
+  way["junction"~"^(roundabout|circular)$"]({bb});
 );
 out tags geom;"""
     data = urllib.parse.urlencode({"data": q}).encode()
@@ -213,6 +215,112 @@ out tags geom;"""
         except Exception as ex:
             print(f"  {url.split('/')[2]} : échec ({ex}), essai suivant…")
     print("  OpenStreetMap indisponible pour l'instant : relance plus tard (le reste fonctionne sans).")
+
+
+def rues_cachees(bbox, out, token, force):
+    """Rues absentes des cartes (OSM / Overture) :
+    1) Microsoft ML Road Detections : routes repérées par IA sur les images aériennes Bing / Maxar (ODbL),
+       version GeoParquet par pays publiée sur source.coop ;
+    2) traces des photos Mapillary (réseau participatif de photos de rue, CC BY-SA) : chaque séquence de photos
+       suit une rue ou une ruelle réellement parcourue, à pied, à vélo ou en voiture.
+    Le tri (garder seulement ce qui n'est pas déjà sur la carte) se fait dans build.py."""
+    step("5    Rues absentes des cartes : Microsoft ML Roads + traces Mapillary")
+    f = os.path.join(out, "rues_cachees.geojson")
+    if os.path.exists(f) and not force:
+        print("  déjà présent"); return
+    import urllib.parse, urllib.request
+    w, s_, e, n = bbox
+    feats = []
+    # --- 1) Microsoft ML Roads (Tunisie)
+    try:
+        pq = os.path.join(out, "ms_roads_TUN.parquet")
+        if not os.path.exists(pq):
+            url = "https://data.source.coop/nlebovits/microsoft-ml-road-detections/road-detections/by_country/country=TUN/TUN.parquet"
+            print("  téléchargement Microsoft ML Roads (Tunisie, une seule fois)…")
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "NabeulCity/1.0"}), timeout=600) as r, \
+                    open(pq + ".part", "wb") as fo:
+                while True:
+                    b = r.read(1 << 20)
+                    if not b:
+                        break
+                    fo.write(b)
+            os.replace(pq + ".part", pq)
+        try:
+            import pyarrow.parquet as papq
+        except ImportError:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pyarrow"], check=False)
+            import pyarrow.parquet as papq
+        import shapely
+        from shapely.geometry import box as sbox, mapping
+        zone = sbox(w, s_, e, n)
+        pf = papq.ParquetFile(pq)
+        kept = 0
+        for rg in range(pf.num_row_groups):
+            t = pf.read_row_group(rg)
+            cols = t.column_names
+            if "bbox" in cols:                      # saute vite les lignes hors zone grâce à la colonne bbox
+                bb = t.column("bbox").to_pylist()
+                keep = [i for i, b in enumerate(bb) if b and b.get("xmax", 1e9) >= w and b.get("xmin", -1e9) <= e
+                        and b.get("ymax", 1e9) >= s_ and b.get("ymin", -1e9) <= n]
+                if not keep:
+                    continue
+                t = t.take(keep)
+            geoms = shapely.from_wkb(t.column("geometry").to_pylist())
+            wid = t.column("width_meters").to_pylist() if "width_meters" in cols else [None] * len(geoms)
+            for g, wd in zip(geoms, wid):
+                if g is not None and g.intersects(zone):
+                    feats.append({"type": "Feature", "geometry": mapping(g), "properties": {"source": "microsoft", "largeur": wd}})
+                    kept += 1
+        print(f"  Microsoft ML Roads : {kept} tronçons dans la zone")
+    except Exception as ex:
+        print(f"  Microsoft ML Roads indisponible ({ex}) : on continue sans")
+    # --- 2) traces Mapillary
+    if token:
+        STEP = 0.005
+        cells = [(x, y) for x in np.arange(w, e, STEP) for y in np.arange(s_, n, STEP)]
+        pts = {}
+        for k, (x, y) in enumerate(cells, 1):
+            sub = f"{x:.5f},{y:.5f},{min(x + STEP, e):.5f},{min(y + STEP, n):.5f}"
+            url = "https://graph.mapillary.com/images?" + urllib.parse.urlencode(
+                {"access_token": token, "fields": "id,geometry,sequence,captured_at", "bbox": sub, "limit": 2000})
+            for essai in range(3):
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "nabeul-city"}), timeout=60) as r:
+                        for d in json.loads(r.read()).get("data", []):
+                            if d.get("sequence") and d.get("geometry"):
+                                pts.setdefault(d["sequence"], {})[d["id"]] = (d.get("captured_at") or 0, *d["geometry"]["coordinates"][:2])
+                    break
+                except Exception:
+                    time.sleep(2 * (essai + 1))
+            print(f"\r  traces Mapillary : carré {k}/{len(cells)} · {len(pts)} séquences", end="", flush=True)
+        print()
+        n_tr = 0
+        for seq, d in pts.items():
+            arr = sorted(d.values())
+            cur = []
+            for i, (tms, lo, la) in enumerate(arr):
+                if cur:
+                    pt, plo, pla = cur[-1]
+                    dist = math.hypot((lo - plo) * 111320 * math.cos(math.radians(la)), (la - pla) * 110574)
+                    if dist > 45 or (tms - pt) > 60000:      # trou dans la séquence : on coupe
+                        if len(cur) > 2:
+                            feats.append(_trace(cur, seq)); n_tr += 1
+                        cur = []
+                cur.append((tms, lo, la))
+            if len(cur) > 2:
+                feats.append(_trace(cur, seq)); n_tr += 1
+        print(f"  {n_tr} traces de photos de rue")
+    else:
+        print("  traces Mapillary ignorées : pas de jeton")
+    json.dump({"type": "FeatureCollection", "features": feats}, open(f, "w", encoding="utf-8"))
+
+
+def _trace(cur, seq):
+    dur = max(1.0, (cur[-1][0] - cur[0][0]) / 1000)
+    L = sum(math.hypot((cur[i][1] - cur[i - 1][1]) * 111320 * math.cos(math.radians(cur[i][2])), (cur[i][2] - cur[i - 1][2]) * 110574)
+            for i in range(1, len(cur)))
+    return {"type": "Feature", "geometry": {"type": "LineString", "coordinates": [[lo, la] for _, lo, la in cur]},
+            "properties": {"source": "mapillary", "sequence": seq, "vitesse_ms": round(L / dur, 2)}}
 
 
 def main():
@@ -240,6 +348,7 @@ def main():
         print(f"  hauteurs indisponibles ({ex}) : on garde les estimations")
     mapillary(bbox, out, a.mapillary or secrets().get("mapillary_token"), a.force)
     osm_lieux(bbox, out, a.force)
+    rues_cachees(bbox, out, a.mapillary or secrets().get("mapillary_token"), a.force)
     print("\nCollecte terminée. Étape suivante : python pipeline/build.py --zone " + a.zone)
 
 

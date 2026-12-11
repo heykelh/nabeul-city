@@ -218,3 +218,29 @@ Voir `docs/DEPLOIEMENT.md` : le jeu sur Vercel, la carte sur Cloudflare R2, avec
 Si Node.js est installé, `maj.bat` installe une fois `gltfpack` (`npm install`) et chaque tuile est compressée (meshopt) :
 4 à 6 fois plus légère, chargement beaucoup plus rapide, et carte en ligne 5 fois plus petite. Sans Node.js, tout marche
 quand même, juste plus lentement. Les shaders sont compilés pendant l'écran de chargement.
+
+
+### Planches de photos Mapillary par quartier
+
+    python tools/planches_mapillary.py --zone nabeul_city        (après une construction ; jeton Mapillary requis)
+
+Le script crée une planche JPG par quartier, avec des photos de rue Mapillary géolocalisées, plus un fichier index.csv (position, date, cap, auteur et lien de chaque photo). Le tout est rassemblé dans planches_mapillary.zip, à envoyer à Claude pour caler hauteurs, couleurs et commerces quartier par quartier. Licence des photos : CC BY-SA 4.0.
+
+
+### Passants, voitures et palmiers réalistes (décembre 2026)
+
+Les modèles sont déjà dans `web/assets/` ; les scripts servent seulement à les refaire ou les modifier.
+
+    python tools/make_people.py     # 9 corps MakeHuman (CC0) : hommes, femmes, jeunes, anciens ; tenues de Nabeul
+    python tools/make_cars.py       # citadine, berline, SUV, pick-up, utilitaire, louage blanc à bande rouge
+    python tools/make_props.py      # palmiers dattiers, Washingtonia, Phoenix (ronds-points), ficus, oliviers…
+
+Tenues tirées au sort par passant : jean et t-shirt, chemise, blouson, survêtement, hijab avec tunique et jupe
+longue ou jean, jebba et chéchia rouge, kachabia de laine, sefsari crème des femmes âgées. Le héros est un jeune
+homme en jean et blouson ; ajouter `?kaykit` à l'adresse pour revenir à l'ancien personnage.
+
+### Rues absentes des cartes
+
+`collect.py` (étape 5) récupère les routes repérées par l'IA de Microsoft sur les images aériennes (ODbL) et les
+traces des séquences de photos Mapillary (rues et ruelles réellement parcourues). `build.py` ne garde que ce qui est
+à plus de 9 m d'une rue connue et ne traverse pas de maisons ; le nombre ajouté s'affiche pendant la construction.

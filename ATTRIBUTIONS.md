@@ -5,7 +5,10 @@
 | Rues, lieux, eau, occupation du sol, murs | Overture Maps Foundation, issu notamment d'OpenStreetMap | ODbL 1.0 / CDLA Permissive 2.0 selon la couche | « © contributeurs OpenStreetMap, Overture Maps Foundation » |
 | Emprises de bâtiments | Overture Maps : Microsoft ML Buildings, Google Open Buildings, OpenStreetMap | ODbL 1.0 | « Bâtiments : Microsoft, Google Open Buildings, OpenStreetMap via Overture Maps » |
 | Relief | Copernicus DEM GLO-30 | Licence Copernicus DEM (gratuite, attribution) | « Produit avec Copernicus WorldDEM-30 © DLR e.V. 2010-2014 et © Airbus Defence and Space GmbH 2014-2018 » |
-| Personnage animé (Rogue encapuchonné, 76 animations) | KayKit Adventurers Character Pack 1.0, Kay Lousberg (www.kaylousberg.com) | CC0 (domaine public) | facultative : « Personnage : KayKit by Kay Lousberg » |
+| Héros et passants réalistes (corps, morphologies, squelette ; tenues et animations faites par tools/make_people.py) | MakeHuman (makehumancommunity.org), données publiées en CC0 en 2020 | CC0 (domaine public) | facultative : « Personnages : MakeHuman » |
+| Rues absentes d'OpenStreetMap (collect.py, étape 5) | Microsoft ML Road Detections (Bing Maps / Maxar / Airbus), version GeoParquet de source.coop | ODbL | « Routes : © Microsoft, ODbL » |
+| Traces de rues et ruelles parcourues (séquences de photos) | Mapillary | CC BY-SA 4.0 | « © Mapillary » |
+| Personnage animé de secours (?kaykit dans l'adresse) (Rogue encapuchonné, 76 animations) | KayKit Adventurers Character Pack 1.0, Kay Lousberg (www.kaylousberg.com) | CC0 (domaine public) | facultative : « Personnage : KayKit by Kay Lousberg » |
 | Textures (chaux, asphalte, pavés, galets, terre, sable, herbe, toit) | générées par `tools/make_textures.py` | MIT (ce dépôt) | — |
 | Photo satellite (en direct, jamais stockée) | Esri World Imagery via ArcGIS Location Platform | conditions Esri | « Powered by Esri » + crédits de l'imagerie (affichés par le jeu) |
 | Mobilier urbain (positions) et photos de rue | Mapillary | CC BY-SA 4.0 | « © Mapillary, CC BY-SA » (affiché par le jeu) |

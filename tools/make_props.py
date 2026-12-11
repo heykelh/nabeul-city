@@ -36,8 +36,12 @@ def rot(m, ang, axis):
 
 
 def double_side(m):
-    f = m.faces[:, ::-1]
-    return trimesh.Trimesh(m.vertices.copy(), np.vstack([m.faces, f]), vertex_colors=np.vstack([m.visual.vertex_colors] * 1), process=False)
+    """face avant + face arrière avec leurs propres sommets (sinon les normales s'annulent et la feuille devient noire)"""
+    n = len(m.vertices)
+    f = m.faces[:, ::-1] + n
+    vc = m.visual.vertex_colors
+    return trimesh.Trimesh(np.vstack([m.vertices, m.vertices]), np.vstack([m.faces, f]),
+                           vertex_colors=np.vstack([vc, (vc.astype(np.float32) * [0.85, 0.85, 0.85, 1]).astype(np.uint8)]), process=False)
 
 
 def lumpy(r, sub=2, amp=0.18, seed=0):
@@ -229,12 +233,131 @@ def lamp2():
     save("lamp2", {"Mat": cat([pole, base] + arms), "Lampe": cat(heads)})
 
 
+# ---------------------------------------------------------------- olivier
+def olive():
+    trunk = []
+    for k in range(3):                                   # tronc noueux en trois brins
+        a = 2 * math.pi * k / 3
+        br = trimesh.creation.cylinder(radius=0.16, height=1.9, sections=6)
+        rot(br, 0.25, (-math.sin(a), math.cos(a), 0)); tr(br, math.cos(a) * 0.2, math.sin(a) * 0.2, 0.9)
+        trunk.append(col(br, (104, 92, 78)))
+    blobs = [tr(lumpy(rng.uniform(0.9, 1.3), 1, 0.25, k + 60), rng.uniform(-1, 1), rng.uniform(-1, 1), 2.4 + rng.uniform(-0.2, 0.3))
+             for k in range(5 if not LOD[0] else 2)]
+    can = cat(blobs); can.apply_scale((1, 1, 0.75)); tr(can, 0, 0, 0.6)
+    save("olive", {"Tronc": cat(trunk), "Feuilles": shade_leaves(can, (120, 132, 96), 12, 11)})
+
+
+# ---------------------------------------------------------------- cyprès
+def cypress():
+    trunk = col(tr(trimesh.creation.cylinder(radius=0.15, height=1.2, sections=6), 0, 0, 0.6), (100, 82, 64))
+    c = lumpy(1.0, 2 if not LOD[0] else 1, 0.12, 70)
+    c.apply_scale((1.0, 1.0, 4.6)); tr(c, 0, 0, 5.4)
+    save("cypress", {"Tronc": trunk, "Feuilles": shade_leaves(c, (40, 78, 46), 8, 13)})
+
+
+# ---------------------------------------------------------------- pylône haute tension en treillis
+def pylone():
+    parts = []
+    H_, base, top = 26.0, 3.2, 0.8
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            parts.append(trimesh.creation.cylinder(radius=0.09, segment=[(sx * base, sy * base, 0), (sx * top, sy * top, H_)], sections=4))
+    for k in range(9):                                   # entretoises en croix
+        z0, z1 = H_ * k / 9, H_ * (k + 1) / 9
+        w0, w1 = base + (top - base) * k / 9, base + (top - base) * (k + 1) / 9
+        for (ax, ay), (bx, by) in (((-1, -1), (1, -1)), ((1, -1), (1, 1)), ((1, 1), (-1, 1)), ((-1, 1), (-1, -1))):
+            parts.append(trimesh.creation.cylinder(radius=0.05, segment=[(ax * w0, ay * w0, z0), (bx * w1, by * w1, z1)], sections=3))
+    for z in (19.0, 23.0):                               # bras porte-câbles
+        parts.append(tr(trimesh.creation.box(extents=(0.3, 9.0, 0.3)), 0, 0, z))
+        for y in (-4.2, 0, 4.2):
+            parts.append(tr(trimesh.creation.cylinder(radius=0.08, height=1.0, sections=4), 0, y, z - 0.6))
+    save("pylone", {"Mat": col(cat(parts), (150, 152, 150))})
+
+
+# ---------------------------------------------------------------- panneau publicitaire sur deux pieds
+def panneau():
+    posts = [tr(trimesh.creation.cylinder(radius=0.18, height=5.5, sections=8), 0, y, 2.75) for y in (-2.0, 2.0)]
+    frame = tr(trimesh.creation.box(extents=(0.25, 6.4, 3.4)), 0, 0, 6.6)
+    face = tr(trimesh.creation.box(extents=(0.05, 6.0, 3.0)), 0.14, 0, 6.6)
+    blocks = []                                          # affiche sans texte : aplats de couleur, une photo stylisée
+    for (y, z, w, h, c) in ((-1.6, 6.9, 2.4, 2.0, (230, 60, 50)), (1.0, 7.3, 3.4, 1.0, (250, 250, 250)), (1.0, 6.3, 3.4, 0.8, (30, 90, 170)),
+                            (-1.6, 5.5, 2.4, 0.4, (250, 200, 40))):
+        blocks.append(col(tr(trimesh.creation.box(extents=(0.02, w, h)), 0.18, y, z), c))
+    save("panneau", {"Mat": col(cat(posts + [frame]), (120, 124, 128)), "Details": cat([col(face, (240, 240, 236))] + blocks)})
+
+
+def _fronds(top, NF, Lr, droop, base_col, seed, width=0.55, up_range=(-0.1, 0.8)):
+    g = np.random.default_rng(seed)
+    out = []
+    for f in range(NF):
+        a = 2 * math.pi * f / NF + g.uniform(-0.2, 0.2)
+        up = g.uniform(*up_range)
+        L = g.uniform(*Lr)
+        n = 9 if not LOD[0] else 3
+        verts, faces = [], []
+        for i in range(n + 1):
+            t = i / n
+            dist = L * t
+            zz = math.sin(up) * dist - droop * t * t * L / 4
+            w = width * math.sin(math.pi * min(1, t * 1.15)) + 0.05
+            cx, cy = top[0] + math.cos(a) * dist * math.cos(up), top[1] + math.sin(a) * dist * math.cos(up)
+            px, py = -math.sin(a) * w, math.cos(a) * w
+            fold = 0.2 * w
+            verts += [(cx - px, cy - py, top[2] + zz - fold), (cx, cy, top[2] + zz), (cx + px, cy + py, top[2] + zz - fold)]
+            if i:
+                b = (i - 1) * 3
+                faces += [(b, b + 3, b + 4), (b, b + 4, b + 1), (b + 1, b + 4, b + 5), (b + 1, b + 5, b + 2)]
+        m = trimesh.Trimesh(np.array(verts), np.array(faces), process=False)
+        out.append(double_side(shade_leaves(m, base_col, 12, seed * 31 + f)))
+    return out
+
+
+# ---------------------------------------------------------------- Washingtonia : très haut stipe fin, jupe de palmes sèches
+def washingtonia():
+    h = 13.0
+    NS = 16 if not LOD[0] else 4
+    trunk = []
+    for k in range(NS):
+        z0, z1 = h * k / NS, h * (k + 1) / NS
+        r0 = 0.34 - 0.14 * (k / NS)
+        seg = trimesh.creation.cylinder(radius=r0, height=z1 - z0, sections=10 if not LOD[0] else 6)
+        tr(seg, 0.12 * (z0 / h) ** 2, 0, (z0 + z1) / 2)
+        trunk.append(col(seg, (150, 128, 102) if k % 2 else (138, 116, 92)))
+    top = (0.12, 0, h)
+    skirt = trimesh.creation.cone(radius=0.75, height=1.8, sections=12 if not LOD[0] else 6)
+    rot(skirt, math.pi, (1, 0, 0)); tr(skirt, 0.12, 0, h + 0.1)
+    trunk.append(col(skirt, (150, 120, 80)))
+    fronds = _fronds(top, 18 if not LOD[0] else 9, (2.0, 2.6), 1.0, (78, 132, 64), 5, width=0.9, up_range=(0.1, 1.1))
+    save("washingtonia", {"Tronc": cat(trunk), "Feuilles": cat(fronds)})
+
+
+# ---------------------------------------------------------------- Phoenix canariensis : stipe épais à écailles, couronne dense (ronds-points)
+def phoenix():
+    h = 5.0
+    NS = 10 if not LOD[0] else 4
+    trunk = []
+    for k in range(NS):
+        z0, z1 = h * k / NS, h * (k + 1) / NS
+        seg = trimesh.creation.cylinder(radius=0.5 + 0.05 * math.sin(k), height=z1 - z0, sections=12 if not LOD[0] else 6)
+        tr(seg, 0, 0, (z0 + z1) / 2)
+        trunk.append(col(seg, (124, 98, 66) if k % 2 else (108, 86, 58)))
+        if not LOD[0]:
+            for a in np.linspace(0, 2 * math.pi, 8, endpoint=False):     # bases de palmes coupées (« ananas »)
+                sc_ = trimesh.creation.box(extents=(0.18, 0.12, 0.2))
+                rot(sc_, a, (0, 0, 1)); tr(sc_, math.cos(a) * 0.52, math.sin(a) * 0.52, z0 + 0.25)
+                trunk.append(col(sc_, (98, 78, 52)))
+    top = (0, 0, h)
+    head = col(tr(trimesh.creation.icosphere(subdivisions=1, radius=0.38), 0, 0, h + 0.05), (92, 86, 48))
+    fronds = _fronds(top, 34 if not LOD[0] else 14, (3.6, 4.6), 2.2, (66, 112, 48), 9, width=0.6, up_range=(-0.2, 0.95))
+    save("phoenix", {"Tronc": cat(trunk + [head]), "Feuilles": cat(fronds)})
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     print("Modèles ->", OUT)
     for lod in ("", "_lo"):
         LOD[0] = lod
-        palm(); ficus(); tree(); bush(); araucaria(); car(); lamp2()
+        palm(); washingtonia(); phoenix(); ficus(); tree(); bush(); araucaria(); car(); lamp2(); olive(); cypress(); pylone(); panneau()
 
 
 if __name__ == "__main__":

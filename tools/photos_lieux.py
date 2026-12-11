@@ -16,24 +16,42 @@ import os
 import re
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "web", "assets", "lieux")
 UA = {"User-Agent": "NabeulCity/1.0 (jeu personnel ; github.com/heykelh)"}
-IMPORTANT = re.compile(r"mosqu|monument|musée|histor|fontaine|tour|plage|marché|souk|parc|stade|église|mairie|gare|port\b|"
-                       r"place|médina|site|zaouia|marabout|hôtel de ville|théâtre|château|fort|phare|jardin|attraction", re.I)
+# priorité 0 : patrimoine ; 1 : grands lieux publics. Le reste (salles de sport, écoles, agences, résidences…) est ignoré.
+PATRIMOINE = re.compile(r"mosqu|جامع|مسجد|زاوية|zaouia|marabout|monument|musée|متحف|histor|archéo|archeo|ruine|médina|medina|souk|"
+                        r"\bfort\b|kasbah|église|synagogue|fontaine|\bla jarre\b|الجرة|arc de|قوس", re.I)
+PUBLIC = re.compile(r"\bplace\b|parc|jardin|stade|mairie|municipalit|gare\b|port\b|marina|marché|phare|théâtre|plage", re.I)
+EXCLU = re.compile(r"gym|fitness|academ|école|ecole|institut|formation|auto|tour op|tourism|voyage|agence|résidence|residence|"
+                   r"quad|bowling|bar\b|café|cafe|restaurant|hôtel|hotel|location|club|night|shop|store|training|pharma|para\b|orthop|"
+                   r"immobil|exchange|change|ceram|céram|confort|montessori|festival|magique|villa\b|diyar|معهد|مدرسة", re.I)
+GENERIQUES = {"plage", "beach", "hammamet", "nabeul", "yasmine", "tunisie", "tunisia", "medina", "park", "parc", "place", "grand"}
 
 
 def get(url, binary=False):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=40) as r:
-        data = r.read()
-    return data if binary else json.loads(data)
+    """requête polie : pause entre deux appels, et attente quand le serveur dit « trop de requêtes » (429)"""
+    for essai in range(6):
+        time.sleep(1.2)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=40) as r:
+                data = r.read()
+            return data if binary else json.loads(data)
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 503) and essai < 5:
+                wait = int(e.headers.get("Retry-After") or 0) or 15 * (essai + 1)
+                print(f"    serveur saturé, pause {wait} s…"); time.sleep(wait); continue
+            raise
 
 
 def plain(s):
-    return html.unescape(re.sub(r"<[^>]+>", "", s or "")).strip()[:120]
+    s = html.unescape(re.sub(r"<[^>]+>", "", s or ""))
+    s = re.sub(r"\((talk|discussion)[^)]*\)|\([^)]*wikipedia[^)]*\)", "", s, flags=re.I)
+    return re.sub(r"\s+", " ", s).strip()[:80]
 
 
 def norm(s):
@@ -53,9 +71,11 @@ def commons(lat, lon, nom):
     hits = q.get("query", {}).get("geosearch", [])
     if not hits:
         return None
-    words = [w for w in norm(nom).split() if len(w) > 3]
-    hits.sort(key=lambda h: (-sum(w in norm(h["title"]) for w in words), h["dist"]))
-    for h in hits[:4]:
+    words = [w for w in norm(nom).split() if len(w) > 3 and w not in GENERIQUES]
+    # une photo n'est retenue que si son titre reprend le nom du lieu, ou si elle a été prise à moins de 30 m
+    good = [h for h in hits if sum(w in norm(h["title"]) for w in words) > 0 or h["dist"] < 30]
+    good.sort(key=lambda h: (-sum(w in norm(h["title"]) for w in words), h["dist"]))
+    for h in good[:3]:
         info = get("https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode({
             "action": "query", "titles": h["title"], "prop": "imageinfo", "iiprop": "url|extmetadata|mime",
             "iiurlwidth": 640, "format": "json"}))
@@ -94,13 +114,18 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--zone", default="nabeul_city")
     ap.add_argument("--max", type=int, default=300)
+    ap.add_argument("--refaire", action="store_true", help="efface les photos déjà trouvées et recommence")
     a = ap.parse_args()
     world = json.load(open(os.path.join(ROOT, "web", "world", a.zone, "world.json"), encoding="utf-8"))
     lon0, lat0 = world["origine_lon_lat"]; K = math.cos(math.radians(lat0))
     sec_f = os.path.join(ROOT, "config", "secrets.json")
     token = (json.load(open(sec_f, encoding="utf-8")) if os.path.exists(sec_f) else {}).get("mapillary_token")
-    lieux = [p for p in world.get("lieux", []) if IMPORTANT.search(p.get("type_fr", "") + " " + p["nom"]) or
-             re.search(r"جامع|مسجد|زاوية|متحف", p["nom"])]
+    def prio(p):
+        t = p.get("type_fr", "") + " " + p["nom"]
+        if EXCLU.search(t) and not PATRIMOINE.search(t):
+            return None
+        return 0 if PATRIMOINE.search(t) else 1 if PUBLIC.search(t) else None
+    lieux = sorted([p for p in world.get("lieux", []) if prio(p) is not None], key=prio)
     seen, uniq = set(), []
     for p in lieux:
         k = (p["nom"], round(p["x"] / 40), round(p["y"] / 40))
@@ -109,6 +134,9 @@ def main():
     uniq = uniq[:a.max]
     os.makedirs(OUT, exist_ok=True)
     idx_f = os.path.join(OUT, "index.json")
+    if a.refaire and os.path.isdir(OUT):
+        for f in os.listdir(OUT):
+            os.remove(os.path.join(OUT, f))
     index = json.load(open(idx_f, encoding="utf-8")) if os.path.exists(idx_f) else []
     done = {(e["nom"], round(e["x"]), round(e["y"])) for e in index}
     print(f"{len(uniq)} lieux importants à illustrer ({len(done)} déjà faits)")
@@ -137,7 +165,7 @@ def main():
                       "auteur": ph["auteur"], "licence": ph["licence"], "source": ph["source"]})
         json.dump(index, open(idx_f, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         print(f"  [{i + 1}/{len(uniq)}] {p['nom']} : photo de {ph['auteur']} ({ph['licence']})")
-        time.sleep(0.5)                                  # rester poli avec les serveurs
+
     print(f"Terminé : {len(index)} lieux avec photo. Recharge le jeu (Ctrl+F5).")
 
 

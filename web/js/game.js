@@ -31,7 +31,7 @@ const [OLON, OLAT] = world.origine_lon_lat, KC = Math.cos(OLAT * Math.PI / 180);
 const toLonLat = (x, y) => [OLON + x / (111320 * KC), OLAT + y / 110574];
 const toLocal = (lon, lat) => [(lon - OLON) * 111320 * KC, (lat - OLAT) * 110574];
 { const c = document.createElement("div"); c.className = "card"; c.id = "credits";
-  c.textContent = ["Bâtiments, rues, lieux : Overture Maps, © OpenStreetMap", satCredit(), photosEnabled() ? "Photos et objets : © Mapillary (CC BY-SA)" : "", "Personnage : KayKit"].filter(Boolean).join(" · ");
+  c.textContent = ["Bâtiments, rues, lieux : Overture Maps, © OpenStreetMap", satCredit(), photosEnabled() ? "Photos et objets : © Mapillary (CC BY-SA)" : "", "Personnages : MakeHuman (CC0)"].filter(Boolean).join(" · ");
   document.body.append(c); }
 $("sub").textContent = `${world.label} · ${world.stats.batiments.toLocaleString("fr")} bâtiments réels · ${world.stats.lieux.toLocaleString("fr")} lieux`;
 for (const [k, p] of Object.entries(world.points_de_depart)) {
@@ -264,13 +264,33 @@ function play(name, once = false, fade = 0.2) {
   a.fadeIn(fade).play(); if (current && current !== a) current.fadeOut(fade); current = a; return true;
 }
 try {
-  const url = world.format === "gltf.json" ? "assets/characters/Rogue_Hooded.gltf.json" : "assets/characters/Rogue_Hooded.glb";
-  const g = url.endsWith(".gltf.json") ? await fetchGltfJson(url) : await loader.loadAsync(url);
+  // héros réaliste (corps MakeHuman, tools/make_people.py) ; ?kaykit dans l'adresse pour l'ancien personnage
+  let g = null;
+  if (!new URLSearchParams(location.search).has("kaykit")) {
+    try { g = await loader.loadAsync("assets/people/homme_jeune.glb"); g.realiste = true; } catch (e) { g = null; }
+  }
+  if (!g) {
+    const url = world.format === "gltf.json" ? "assets/characters/Rogue_Hooded.gltf.json" : "assets/characters/Rogue_Hooded.glb";
+    g = url.endsWith(".gltf.json") ? await fetchGltfJson(url) : await loader.loadAsync(url);
+  }
   const model = g.scene;
+  if (g.realiste) {                              // tenue du héros : jean, blouson de cuir, baskets blanches
+    const tenue = { Pantalon: 0x2e4a72, Blouson: 0x2b2018, Chaussures: 0xf0f0f0, Cheveux_courts: 0x16110e, Barbe: 0x1c1410 };
+    const skin = new THREE.Color().setRGB(0.8, 0.6, 0.46, THREE.SRGBColorSpace);
+    model.traverse(o => {
+      if (!o.isMesh) return;
+      const n = o.material.name;
+      if (n.startsWith("Peau")) { o.visible = ["Peau_Tete", "Peau_Mains"].includes(n); o.material.color.copy(skin); o.material.roughness = 0.55; }
+      else if (n.startsWith("Yeux")) o.visible = true;
+      else if (tenue[n] !== undefined) { o.visible = true; o.material.color.setHex(tenue[n]).convertSRGBToLinear(); o.material.vertexColors = false;
+        o.material.roughness = n === "Blouson" ? 0.42 : n === "Chaussures" ? 0.5 : 0.85; }
+      else o.visible = false;
+    });
+  }
   for (const n of ["Knife_Offhand", "1H_Crossbow", "2H_Crossbow", "Knife", "Throwable"]) { const o = model.getObjectByName(n); if (o) o.visible = false; }
   model.traverse(o => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
   const box = new THREE.Box3().setFromObject(model);
-  model.scale.setScalar(1.78 / Math.max(0.1, box.max.y - box.min.y));
+  model.scale.setScalar(g.realiste ? 1.0 : 1.78 / Math.max(0.1, box.max.y - box.min.y));   // MakeHuman : déjà en mètres
   hero.clear(); hero.add(model);
   mixer = new THREE.AnimationMixer(model);
   for (const c of g.animations) actions[c.name] = mixer.clipAction(c);

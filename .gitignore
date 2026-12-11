@@ -24,3 +24,7 @@ data/.deploy_*
 dist_carte/
 node_modules/
 package-lock.json
+planches_mapillary/
+planches_mapillary.zip
+tools/.cache_makehuman/
+data/raw/*/ms_roads_*.parquet

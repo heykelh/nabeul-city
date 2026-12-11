@@ -11,3 +11,5 @@ pyproject.toml
 pipeline/
 config/
 docs/
+planches_mapillary/
+tools/.cache_makehuman/

@@ -395,6 +395,13 @@ def load_world(raw, zone_bbox):
             except Exception:
                 return None
 
+        W["power"] = []
+        for el in els:
+            t = el.get("tags") or {}
+            if t.get("power") in ("line",) and el["type"] == "way" and el.get("geometry"):
+                pts = [xy(q["lon"], q["lat"]) for q in el["geometry"]]
+                if len(pts) > 1:
+                    W["power"].append(LineString(pts))
         bt = shapely.STRtree([b["poly"] for b in W["buildings"]])
         n_new = n_osm = n_min = 0
         minarets = []
@@ -476,7 +483,7 @@ def load_world(raw, zone_bbox):
             W["buildings"][k]["mstyle"] = r_.choices((0, 1, 2), (4, 3, 3) if W["buildings"][k]["poly"].area > 250 else (2, 1, 5))[0]
             W["buildings"][k]["mgreen"] = r_.random() < 0.35
         print(f"  OpenStreetMap : {n_osm} mosquées (dont {n_new} ajoutées), {n_min} minarets exacts, "
-              f"{len(W['landmarks'])} monuments/fontaines/tours, {len(W['ruines_osm'])} sites archéologiques")
+              f"{len(W['landmarks'])} monuments/fontaines/tours, {len(W['ruines_osm'])} sites archéologiques, {len(W['power'])} lignes électriques")
         # liste des mosquées pour l'utilisateur (afin d'envoyer des photos de celles à modéliser sur mesure)
         W["liste_mosquees"] = []
         for k in mos_idx:
@@ -509,7 +516,83 @@ def load_world(raw, zone_bbox):
         if b["h"] >= 5 * 3.2 - 0.1 and b["poly"].centroid.distance(Point(*CENTRE_MODERNE)) < 900 \
                 and b["poly"].centroid.distance(Point(*MEDINA)) > MEDINA_R + 120 and random.Random(i * 31).random() < 0.35:
             b["style"] = 8           # immeuble de bureaux à façade vitrée bleue (centre de Nabeul)
+        if b.get("style", 0) < 8 and b["h"] >= 2 * 3.2 - 0.1 and b["poly"].centroid.distance(Point(*MEDINA)) > MEDINA_R \
+                and random.Random(i * 53).random() < 0.14:
+            b["brick"] = True        # dernier étage en briques rouges, pas encore enduit (très courant)
     print(f"  bâtiments avec boutique au rez-de-chaussée : {sum(b['shop'] for b in W['buildings'])}")
+
+    # --- rues absentes des cartes (collect.py étape 5) : routes vues par l'IA de Microsoft sur les images aériennes
+    #     et traces des séquences de photos Mapillary ; on garde seulement ce qui est loin des rues déjà connues
+    W["rues_ajoutees"] = 0
+    frc = os.path.join(raw, "rues_cachees.geojson")
+    if os.path.exists(frc):
+        t_rc = time.time()
+        feats_rc = json.load(open(frc, encoding="utf-8")).get("features", [])
+        print(f"  rues absentes des cartes : tri de {len(feats_rc)} tracés…", flush=True)
+        # rues connues élargies de 9 m, calculées une seule fois (avant : union recalculée pour chaque tracé = blocage)
+        known_b = shapely.buffer(np.array([r[0] for r in W["roads"]], dtype=object), 9.0, quad_segs=2)
+        ktree = shapely.STRtree(known_b)
+        btree_ = shapely.STRtree([b["poly"] for b in W["buildings"]]) if W["buildings"] else None
+        cands = []
+        for f in feats_rc:
+            pr = f.get("properties") or {}
+            if pr.get("source") == "mapillary" and not (0.3 < (pr.get("vitesse_ms") or 0) < 30):
+                continue                                    # trace GPS aberrante
+            try:
+                g = to_local(shape(f["geometry"]))
+            except Exception:
+                continue
+            for ln in getattr(g, "geoms", [g]):
+                if ln.geom_type == "LineString" and ln.length >= 25:
+                    cands.append((ln.simplify(2.5) if pr.get("source") == "mapillary" else ln, pr))
+        cands.sort(key=lambda c: (c[1].get("source") != "microsoft", -c[0].length))   # Microsoft d'abord, longs d'abord
+        grid = {}                                            # tracés déjà ajoutés, rangés par carrés de 100 m
+
+        def cells(geom):
+            x0_, y0_, x1_, y1_ = geom.bounds
+            return [(i, j) for i in range(int(x0_ // 100), int(x1_ // 100) + 1) for j in range(int(y0_ // 100), int(y1_ // 100) + 1)]
+        added = []
+        for n_, (ln, pr) in enumerate(cands, 1):
+            if n_ % 2000 == 0:
+                print(f"    {n_}/{len(cands)} tracés examinés, {len(added)} gardés ({time.time() - t_rc:.0f} s)", flush=True)
+            hits = ktree.query(ln, predicate="intersects")
+            rest = ln.difference(unary_union(known_b[hits])) if len(hits) else ln
+            if rest.is_empty:
+                continue
+            near_add = {id(o): o for c in cells(ln) for o in grid.get(c, ())}
+            if near_add:
+                rest = rest.difference(unary_union(list(near_add.values())))
+            for part in getattr(rest, "geoms", [rest]):
+                if part.geom_type != "LineString" or part.length < 25:
+                    continue
+                if btree_ is not None:                      # une vraie rue ne traverse pas les maisons
+                    inter = sum(part.intersection(W["buildings"][i]["poly"]).length for i in btree_.query(part, predicate="intersects"))
+                    if inter > 0.12 * part.length:
+                        continue
+                if pr.get("source") == "microsoft":
+                    cls = "residential" if (pr.get("largeur") or 5) >= 4.5 else "service"
+                else:
+                    cls = "footway" if (pr.get("vitesse_ms") or 0) < 2.6 else "service"
+                W["roads"].append((part, cls, None, False))
+                added.append(part)
+                pb = part.buffer(9.0, quad_segs=2)
+                for c in cells(pb):
+                    grid.setdefault(c, []).append(pb)
+        W["rues_ajoutees"] = len(added)
+        print(f"  rues absentes des cartes ajoutées : {len(added)} tronçons, {sum(a_.length for a_ in added) / 1000:.1f} km "
+              f"({time.time() - t_rc:.0f} s)", flush=True)
+    # --- ronds-points : îlots presque circulaires au milieu du réseau (palmiers au centre, comme en vrai)
+    W["ronds_points"] = []
+    try:
+        net = unary_union([r[0] for r in W["roads"] if r[1] in URBAN_ROADS or r[1] in ("motorway", "service")])
+        for face in shapely.ops.polygonize(net):
+            a_, per = face.area, face.length
+            if 25 < a_ < 5000 and 4 * math.pi * a_ / per ** 2 > 0.88:
+                c_ = face.centroid
+                W["ronds_points"].append((round(c_.x, 1), round(c_.y, 1), round(math.sqrt(a_ / math.pi), 1)))
+    except Exception as ex:
+        print(f"  ronds-points non détectés ({ex})")
+    print(f"  ronds-points : {len(W['ronds_points'])}")
 
     # --- lieux
     W["places"] = []
@@ -722,7 +805,7 @@ def facade_coords(m, poly, floor0, facade):
     att[vids.ravel(), 0] = np.clip(u, 0, None)
     att[vids.ravel(), 1] = v
     att[vids.ravel(), 2] = facade["floors"]
-    att[vids.ravel(), 3] = facade["style"] + (10 if facade["shop"] else 0)
+    att[vids.ravel(), 3] = facade["style"] + (10 if facade["shop"] else 0) + (100 if facade.get("brick") else 0)
     return att
 
 
@@ -747,7 +830,7 @@ def prop(kind, x, y, z, rot, extra):
 def tree_mesh(rnd, x, y, kind):
     z = float(H(x, y))
     k_ = "tree" if kind == "street_tree" else ("bush" if kind.startswith("bush") else kind)
-    sc = {"palm": rnd.uniform(0.8, 1.2), "araucaria": rnd.uniform(0.8, 1.25), "ficus": rnd.uniform(0.9, 1.1)}.get(k_, rnd.uniform(0.75, 1.25))
+    sc = {"palm": rnd.uniform(0.8, 1.2), "washingtonia": rnd.uniform(0.75, 1.25), "phoenix": rnd.uniform(0.8, 1.2), "araucaria": rnd.uniform(0.8, 1.25), "ficus": rnd.uniform(0.9, 1.1)}.get(k_, rnd.uniform(0.75, 1.25))
     prop(k_, x, y, z, rnd.uniform(0, 6.283), round(sc, 2))
     return []
     if kind == "palm":
@@ -924,6 +1007,17 @@ def roof_equipment(p, top, floors, rnd):
             for zz in (2.4, 2.75):
                 b_ = trimesh.creation.box(extents=(1.2, 0.03, 0.03)); b_.apply_translation((q_[0], q_[1], top + zz))
                 out.append(color(b_, (110, 110, 110)))
+    if rnd.random() < 0.35:                                          # chauffe-eau solaire (panneau incliné vers le sud + ballon), très courant vu du drone
+        q_ = spot(1.2)
+        if q_:
+            pn = trimesh.creation.box(extents=(1.9, 1.05, 0.06))
+            pn.apply_transform(trimesh.transformations.rotation_matrix(math.radians(-40), (1, 0, 0)))
+            pn.apply_translation((q_[0], q_[1] - 0.2, top + 0.65))
+            bl = trimesh.creation.cylinder(radius=0.26, height=1.9, sections=10)
+            bl.apply_transform(trimesh.transformations.rotation_matrix(math.radians(90), (0, 1, 0)))
+            bl.apply_translation((q_[0], q_[1] + 0.45, top + 1.15))
+            pd = trimesh.creation.box(extents=(1.8, 1.0, 0.05)); pd.apply_translation((q_[0], q_[1] + 0.1, top + 0.03))
+            out += [color(pn, (38, 52, 78)), color(bl, (214, 214, 210)), color(pd, (150, 150, 150))]
     if floors <= 2 and rnd.random() < 0.18:                          # fers d'attente : l'étage suivant n'est pas encore construit
         for cx, cy in list(p.minimum_rotated_rectangle.exterior.coords)[:-1]:
             pt = nearest_points(inner, Point(cx, cy))[0]
@@ -934,6 +1028,25 @@ def roof_equipment(p, top, floors, rnd):
             pl = trimesh.creation.box(extents=(0.35, 0.35, 0.25)); pl.apply_translation((pt.x + 0.06, pt.y + 0.06, top + 0.12))
             out.append(color(pl, (186, 182, 172)))
     return out
+
+
+def tile_roof(p, top):
+    """toit à quatre pans en tuiles rouges sur le rectangle englobant (villas), avec un petit débord"""
+    r = p.minimum_rotated_rectangle.buffer(0.35, join_style=2).minimum_rotated_rectangle
+    c = list(r.exterior.coords)[:4]
+    e0 = math.dist(c[0], c[1]); e1 = math.dist(c[1], c[2])
+    if e0 < e1:
+        c = c[1:] + c[:1]; e0, e1 = e1, e0
+    ux, uy = (c[1][0] - c[0][0]) / e0, (c[1][1] - c[0][1]) / e0
+    mx, my = sum(q[0] for q in c) / 4, sum(q[1] for q in c) / 4
+    half = max(0.0, (e0 - e1) / 2); hgt = min(2.6, e1 * 0.32)
+    a = (mx - ux * half, my - uy * half, top + hgt); b_ = (mx + ux * half, my + uy * half, top + hgt)
+    v = [(q[0], q[1], top) for q in c] + [a, b_]
+    f = [[0, 1, 5], [0, 5, 4], [1, 2, 5], [2, 3, 4], [2, 4, 5], [3, 0, 4]]
+    V = np.array(v, float); F = np.array(f)
+    nz = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])[:, 2]
+    F[nz < 0] = F[nz < 0][:, ::-1]                                   # toutes les faces vers le ciel
+    return color(trimesh.Trimesh(V, F, process=False), (176, 82, 52))
 
 
 def _quad_mesh(corners, uv, tex):
@@ -1306,6 +1419,25 @@ def finish_glb(path):
             os.remove(tmp)
 
 
+def skeleton(x, y, rnd):
+    """structure poteaux-poutres en béton brut abandonnée en cours de chantier (paysage typique des abords de la ville)"""
+    z = float(H(x, y)); out = []
+    nx_, ny_ = rnd.choice((2, 3)), rnd.choice((2, 3)); lv = rnd.choice((1, 2, 2, 3)); ang = rnd.uniform(0, math.pi)
+    ca, sa = math.cos(ang), math.sin(ang)
+    for i in range(nx_):
+        for j in range(ny_):
+            px_, py_ = (i - (nx_ - 1) / 2) * 4.0, (j - (ny_ - 1) / 2) * 4.0
+            X, Y = x + px_ * ca - py_ * sa, y + px_ * sa + py_ * ca
+            out.append(_box(0.3, 0.3, lv * 3.0 + 0.8, X, Y, z + (lv * 3.0 + 0.8) / 2, ang, (176, 172, 164)))
+            for r_ in range(3):
+                out.append(_box(0.03, 0.03, 0.9, X + 0.08 * (r_ - 1), Y, z + lv * 3.0 + 1.25, ang, (110, 70, 50)))
+    for l_ in range(1, lv + 1):
+        out.append(_box(4.0 * (nx_ - 1) + 0.6, 4.0 * (ny_ - 1) + 0.6, 0.22, x, y, z + l_ * 3.0, ang, (168, 164, 156)))
+    if rnd.random() < 0.6:   # murs de briques rouges au rez-de-chaussée
+        out.append(_box(4.0 * (nx_ - 1), 0.2, 2.8, x - sa * 2.0 * (ny_ - 1), y + ca * 2.0 * (ny_ - 1), z + 1.4, ang, (176, 92, 62)))
+    return out
+
+
 def street_object(o, x, y, rnd, road_dir, facade):
     """modèle simple d'un objet urbain réel (position Mapillary). road_dir : (ux, uy, distance) de la rue la plus proche."""
     z = float(H(x, y))
@@ -1528,6 +1660,14 @@ def _build_tile(args):
         L[name] = color(nappe(g, 0.05 if name != "Trottoirs" else 0.14), COL[name])
     L["Routes"] = color(nappe(road_u, 0.06), COL["Routes"])
     med = Point(*MEDINA).buffer(MEDINA_R)
+    _bb = {}
+
+    def bld_buf(d):
+        """bâtiments élargis de d mètres, calculés une seule fois par tuile (avant : à chaque arbre, très lent)"""
+        if d not in _bb:
+            g_ = bld_near.buffer(d) if not bld_near.is_empty else Polygon()
+            shapely.prepare(g_); _bb[d] = g_
+        return _bb[d]
     if med.intersects(T) and not road_u.is_empty:
         L["Paves_medina"] = color(nappe(P(road_u.intersection(med)), 0.075), COL["Paves_medina"])
     L["Pistes"] = color(nappe(track_u, 0.04), COL["Pistes"])
@@ -1582,7 +1722,8 @@ def _build_tile(args):
         mosque = b["cls"] in ("mosque", "religious")
         wall = (250, 248, 242) if mosque else rnd.choice(WALLS)
         try:
-            fac = None if mosque else {"floors": max(1, int(round(b["h"] / STOREY))), "style": b.get("style", 0), "shop": b.get("shop", False)}
+            fac = None if mosque else {"floors": max(1, int(round(b["h"] / STOREY))), "style": b.get("style", 0), "shop": b.get("shop", False),
+                                       "brick": b.get("brick", False)}
             m = prism(p, base, h, wall, floor0=None if mosque else base + 0.4, facade=fac)
         except Exception:
             continue
@@ -1594,6 +1735,9 @@ def _build_tile(args):
             mos.extend(parts_); monuments.extend(texp)
         elif mosque:
             mos.extend(mosque_parts(p, base, h, rnd, b))
+        elif (p.area < 260 and b["h"] <= 2 * STOREY + 0.5 and rnd.random() < 0.035
+              and Point(p.centroid).distance(Point(MEDINA)) > MEDINA_R):
+            roofs.append(tile_roof(p, base + h))                     # rares toits de tuiles rouges (villas), vus du drone
         else:
             roofs.extend(roof_equipment(p, base + h, int(round(b["h"] / STOREY)), rnd))
         (bk if b["known"] else be).append(m)
@@ -1643,11 +1787,20 @@ def _build_tile(args):
                 for g in getattr(cut, "geoms", [cut]):
                     if g.geom_type == "Polygon" and g.area > 0.8 and len(g.interiors) == 0:
                         villa.append(vertical(g, 2.3, COL["Murs"]))
+                        ext_ = g.exterior
+                        for d0 in np.arange(0, ext_.length, 3.2):
+                            pp = ext_.interpolate(d0)
+                            if p.buffer(4.6, join_style=2).exterior.distance(pp) < 0.4:   # côté extérieur seulement
+                                villa.append(_box(0.5, 0.5, 2.75, pp.x, pp.y, float(H(pp.x, pp.y)) + 1.37, math.radians(ang), (246, 246, 242)))
                         foots.append([[round(a, 1), round(c, 1)] for a, c in g.exterior.coords[:-1]])
                 if rnd.random() < 0.5:
                     tx, ty = mx + nx * 2.6 + rnd.uniform(-2, 2), my + ny * 2.6 + rnd.uniform(-2, 2)
                     if not all_roads.contains(Point(tx, ty)) and not p.buffer(0.8).contains(Point(tx, ty)):
-                        villa += tree_mesh(rnd, tx, ty, rnd.choice(["palm", "tree", "tree"]))
+                        villa += tree_mesh(rnd, tx, ty, rnd.choice(["palm", "palm", "washingtonia", "tree", "tree", "cypress", "phoenix"]))
+                        if rnd.random() < 0.35:                  # un deuxième palmier dans le jardin
+                            tx2, ty2 = mx - nx * 2.4 + rnd.uniform(-2, 2), my - ny * 2.4 + rnd.uniform(-2, 2)
+                            if not all_roads.contains(Point(tx2, ty2)) and not p.buffer(0.8).contains(Point(tx2, ty2)):
+                                villa += tree_mesh(rnd, tx2, ty2, rnd.choice(["palm", "washingtonia"]))
     L["Batiments_hauteur_connue"] = trimesh.util.concatenate(bk) if bk else None
     L["Batiments_hauteur_estimee"] = trimesh.util.concatenate(be) if be else None
     L["Portes_fenetres_bleues"] = color(trimesh.util.concatenate(doors), COL["Portes_fenetres_bleues"]) if doors else None
@@ -1714,6 +1867,9 @@ def _build_tile(args):
 
     # --- végétation : palmiers des avenues, parcs, forêts, garrigue, vergers (oliviers)
     veg = []
+    for g_ in (land, all_roads, water_u, dry_u):          # tests « point dedans » beaucoup plus rapides
+        if g_ is not None and not g_.is_empty:
+            shapely.prepare(g_)
     for g, cls in road_lines:
         if cls in ("primary", "secondary", "trunk"):
             g2 = g.intersection(T)
@@ -1733,9 +1889,10 @@ def _build_tile(args):
                         continue
                     q_ = best[1].interpolate(best[1].project(pt))
                     mid = Point((pt.x + q_.x) / 2, (pt.y + q_.y) / 2)
-                    if land.contains(mid) and not all_roads.contains(mid) and not bld_near.buffer(1).contains(mid) \
+                    if land.contains(mid) and not all_roads.contains(mid) and not bld_buf(1).contains(mid) \
                             and not water_u.contains(mid):
-                        veg += tree_mesh(rnd, mid.x, mid.y, "araucaria" if rnd.random() < 0.2 else "palm")
+                        rr_ = rnd.random()
+                        veg += tree_mesh(rnd, mid.x, mid.y, "araucaria" if rr_ < 0.12 else "washingtonia" if rr_ < 0.5 else "palm")
 
         if cls in ("primary", "secondary", "trunk", "tertiary"):                 # ficus taillés en voûte continue, troncs chaulés
             g2 = g.intersection(T)
@@ -1751,9 +1908,11 @@ def _build_tile(args):
                     for sd in (-1, 1):
                         off = sd * (ROAD_W.get(cls, 6) / 2 + 1.3)
                         pt = Point((pa.x + pb.x) / 2 - (pb.y - pa.y) / L_ * off, (pa.y + pb.y) / 2 + (pb.x - pa.x) / L_ * off)
-                        if land.contains(pt) and not bld_near.buffer(1.8).contains(pt) and not all_roads.contains(pt) \
+                        if land.contains(pt) and not bld_buf(1.8).contains(pt) and not all_roads.contains(pt) \
                                 and not water_u.contains(pt) and not dry_u.contains(pt) and Point(*NEAPOLIS).distance(pt) > NEAPOLIS_R:
-                            veg += tree_mesh(rnd, pt.x, pt.y, "ficus")
+                            # grands axes : quelques Washingtonia entre les ficus (avenues et entrées de ville)
+                            pw_ = {"trunk": 0.3, "primary": 0.25, "secondary": 0.12}.get(cls, 0.0)
+                            veg += tree_mesh(rnd, pt.x, pt.y, "washingtonia" if rnd.random() < pw_ else "ficus")
         if cls in ("residential",):                                              # ficus d'alignement, au bord du trottoir
             g2 = g.intersection(T)
             for part in getattr(g2, "geoms", [g2]):
@@ -1766,7 +1925,7 @@ def _build_tile(args):
                     L_ = math.hypot(pb.x - pa.x, pb.y - pa.y) or 1
                     sd = rnd.choice((-1, 1)) * (ROAD_W.get(cls, 6) / 2 + 1.2)
                     pt = Point((pa.x + pb.x) / 2 - (pb.y - pa.y) / L_ * sd, (pa.y + pb.y) / 2 + (pb.x - pa.x) / L_ * sd)
-                    if land.contains(pt) and not bld_near.buffer(1.5).contains(pt) and not all_roads.contains(pt) \
+                    if land.contains(pt) and not bld_buf(1.5).contains(pt) and not all_roads.contains(pt) \
                             and not water_u.contains(pt) and not dry_u.contains(pt):
                         veg += tree_mesh(rnd, pt.x, pt.y, "street_tree")
 
@@ -1792,6 +1951,56 @@ def _build_tile(args):
         scatter(layers_poly["Garrigue"], 1 / 350, 200, "bush")
     if "Vergers" in layers_poly:
         scatter(layers_poly["Vergers"], 1 / 64, 600, "olive")
+    if "Cultures" in layers_poly:          # oliviers épars au bord des champs (vidéo S17)
+        scatter(layers_poly["Cultures"], 1 / 900, 80, "olive")
+    if "Parcs" in layers_poly:
+        scatter(layers_poly["Parcs"], 1 / 1500, 20, "cypress")
+        scatter(layers_poly["Parcs"], 1 / 420, 40, "palm")
+        scatter(layers_poly["Parcs"], 1 / 900, 20, "phoenix")
+        scatter(layers_poly["Parcs"], 1 / 900, 20, "washingtonia")
+    # ronds-points : un grand Phoenix au centre, une couronne de palmiers sur les plus grands
+    for cx_, cy_, rr in W.get("ronds_points", []):
+        if not (x0 <= cx_ < x0 + S and y0 <= cy_ < y0 + S) or rr < 3.5:
+            continue
+        if not all_roads.contains(Point(cx_, cy_)):
+            veg += tree_mesh(rnd, cx_, cy_, "phoenix" if rr < 14 else "washingtonia")
+        if rr >= 8:
+            nring = int(min(14, max(4, rr * 0.7)))
+            a0 = rnd.uniform(0, 6.28)
+            for k in range(nring):
+                a_ = a0 + 2 * math.pi * k / nring
+                px_, py_ = cx_ + math.cos(a_) * (rr - 3.5), cy_ + math.sin(a_) * (rr - 3.5)
+                if not all_roads.contains(Point(px_, py_)):
+                    veg += tree_mesh(rnd, px_, py_, "palm" if k % 2 else "washingtonia")
+    # hôtels et résidences (Hammamet, Nabeul plage) : jardins plantés de palmiers
+    for pl in W.get("places", []):
+        if pl.get("categorie") not in ("hotel", "resort", "beach_resort") or not (x0 <= pl["x"] < x0 + S and y0 <= pl["y"] < y0 + S):
+            continue
+        for k in range(rnd.randint(8, 18)):
+            a_, d_ = rnd.uniform(0, 6.28), rnd.uniform(12, 55)
+            pt = Point(pl["x"] + math.cos(a_) * d_, pl["y"] + math.sin(a_) * d_)
+            if land.contains(pt) and not all_roads.contains(pt) and not bld_buf(2).contains(pt) and not water_u.contains(pt):
+                veg += tree_mesh(rnd, pt.x, pt.y, rnd.choice(["washingtonia", "washingtonia", "palm", "phoenix"]))
+    # cours et jardins privés : sur le satellite, des palmiers dépassent partout des murs ; on en sème dans les
+    # espaces libres entre les maisons (ni rue, ni toit, ni eau), hors médina et hors champs
+    try:
+        free_ = land.difference(bld_near.buffer(2.2)).difference(all_roads.buffer(2.5)).difference(water_u).difference(dry_u)
+        free_ = free_.difference(med) if not med.is_empty else free_
+        for k_ in ("Vergers", "Cultures", "Foret", "Garrigue", "Plage"):
+            if k_ in layers_poly:
+                free_ = free_.difference(layers_poly[k_])
+        dense = bld_near.buffer(25).intersection(free_)          # seulement en ville (près des maisons)
+        scatter(P(dense), 1 / 1200, 90, "palm")
+        scatter(P(dense), 1 / 6000, 18, "washingtonia")
+    except Exception:
+        pass
+    # squelettes de béton inachevés sur les terrains vagues (vidéo S15)
+    for key_ in ("Prairie",):
+        for pg in getattr(layers_poly.get(key_, Polygon()), "geoms", [layers_poly.get(key_, Polygon())]):
+            if pg.geom_type == "Polygon" and pg.area > 500 and rnd.random() < 0.18:
+                c_ = pg.buffer(-6).representative_point() if not pg.buffer(-6).is_empty else None
+                if c_ is not None and pg.contains(c_):
+                    veg.extend(skeleton(c_.x, c_.y, rnd))
     L["Vegetation"] = trimesh.util.concatenate(veg) if veg else None
 
     # --- corniche : muret blanc coiffé de carreaux verts côté mer, plots rouges et blancs côté route, grands lampadaires
@@ -1828,6 +2037,28 @@ def _build_tile(args):
             for d0 in np.arange(12.0, ln.length, 30.0):
                 pa, pb = ln.interpolate(max(0, d0 - 1)), ln.interpolate(min(ln.length, d0 + 1))
                 cor.extend(lamp_double(ln.interpolate(d0).x, ln.interpolate(d0).y, math.atan2(pb.y - pa.y, pb.x - pa.x)))
+        try:
+            rows = [part.offset_curve(sd * (w_ / 2 + o_)).intersection(T) for o_ in (2.6, 6.4)]
+        except Exception:
+            rows = []
+        for r_i, row in enumerate(rows):
+            for ln in getattr(row, "geoms", [row]):
+                if ln.geom_type != "LineString":
+                    continue
+                for n_, d0 in enumerate(np.arange(4.5 + r_i * 4.5, ln.length, 9.0)):
+                    pt = ln.interpolate(d0)
+                    if not land.contains(pt) or bld_near.contains(pt):
+                        continue
+                    tree_mesh(rnd, pt.x, pt.y, "palm")
+                    zz = float(H(pt.x, pt.y))
+                    if r_i == 0 and n_ % 2 == 1:             # bac à plantes carré + arbuste
+                        cor.append(_box(1.3, 1.3, 0.55, pt.x, pt.y, zz + 0.27, 0, (226, 214, 196)))
+                        cor.append(_box(1.1, 1.1, 0.1, pt.x, pt.y, zz + 0.56, 0, (110, 84, 60)))
+                    if r_i == 1 and n_ % 2 == 0:             # banc
+                        pa, pb = ln.interpolate(max(0, d0 - 1)), ln.interpolate(min(ln.length, d0 + 1))
+                        a_ = math.atan2(pb.y - pa.y, pb.x - pa.x)
+                        bx_, by_ = pt.x + math.cos(a_) * 2.5, pt.y + math.sin(a_) * 2.5
+                        cor.append(_box(1.8, 0.5, 0.45, bx_, by_, float(H(bx_, by_)) + 0.22, a_, (232, 228, 220)))
     L["Mobilier_corniche"] = trimesh.util.concatenate(cor) if cor else None
 
     # --- souk : étals et bâches le long des rues de la médina
@@ -1873,10 +2104,27 @@ def _build_tile(args):
                 off = w_ / 2 - 1.05
                 cx_, cy_ = (pa.x + pb.x) / 2 + nx_ * off, (pa.y + pb.y) / 2 + ny_ * off
                 pt = Point(cx_, cy_)
-                if med.contains(pt) or bld_near.buffer(0.5).contains(pt) or not road_u.contains(pt):
+                if med.contains(pt) or bld_buf(0.5).contains(pt) or not road_u.contains(pt):
                     continue
                 cars.extend(car(cx_, cy_, math.atan2(pb.y - pa.y, pb.x - pa.x), rnd))
     L["Voitures"] = trimesh.util.concatenate(cars) if cars else None
+    for g, cls in road_lines:
+        if cls not in ("trunk", "primary"):
+            continue
+        gt = g.intersection(T)
+        for part in getattr(gt, "geoms", [gt]):
+            if part.geom_type != "LineString" or part.length < 30:
+                continue
+            for d0 in [part.length / 2]:
+                if rnd.random() > part.length / 450:      # environ un panneau tous les 450 m de grand axe
+                    continue
+                pa, pb = part.interpolate(d0 - 1), part.interpolate(d0 + 1)
+                L_ = math.hypot(pb.x - pa.x, pb.y - pa.y) or 1
+                sd = rnd.choice((-1, 1))
+                px_, py_ = (pa.x + pb.x) / 2 - (pb.y - pa.y) / L_ * sd * (ROAD_W.get(cls, 10) / 2 + 3.5), (pa.y + pb.y) / 2 + (pb.x - pa.x) / L_ * sd * (ROAD_W.get(cls, 10) / 2 + 3.5)
+                pt = Point(px_, py_)
+                if land.contains(pt) and not bld_buf(2).contains(pt) and not all_roads.contains(pt) and not med.contains(pt):
+                    prop("panneau", px_, py_, float(H(px_, py_)), math.atan2(pb.y - pa.y, pb.x - pa.x) + math.pi / 2 * (1 if sd > 0 else -1), rnd.randrange(4))
 
     # --- sites archéologiques cartographiés dans OpenStreetMap (forme exacte)
     for rz in W.get("ruines_osm", []):
@@ -1884,6 +2132,32 @@ def _build_tile(args):
             z_ = P(rz.intersection(T).difference(bld_near.buffer(2) if not bld_near.is_empty else Polygon()))
             if not z_.is_empty and z_.area > 100:
                 ruin_zone = P(unary_union([ruin_zone, z_]))
+    # --- lignes électriques (OpenStreetMap) : pylônes en treillis tous les ~220 m et câbles
+    wires = []
+    for ln_ in W.get("power", []):
+        if not ln_.intersects(TB):
+            continue
+        n_ = max(1, int(ln_.length // 220))
+        pts_ = [ln_.interpolate(k / n_, normalized=True) for k in range(n_ + 1)]
+        for k, pt in enumerate(pts_):
+            if T.contains(pt):
+                a_ = pts_[min(k + 1, n_)] if k < n_ else pts_[k - 1]
+                prop("pylone", pt.x, pt.y, float(H(pt.x, pt.y)), math.atan2(a_.y - pt.y, a_.x - pt.x), 0)
+        for k in range(n_):
+            A, B = pts_[k], pts_[k + 1]
+            if not (T.contains(A) or T.contains(B)):
+                continue
+            ang = math.atan2(B.y - A.y, B.x - A.x)
+            for off in (-4.2, 0, 4.2):
+                ox, oy = -math.sin(ang) * off, math.cos(ang) * off
+                za, zb = float(H(A.x, A.y)) + 24, float(H(B.x, B.y)) + 24
+                for t0, t1 in ((0, 0.5), (0.5, 1)):          # câble en deux segments : léger affaissement au milieu
+                    sag = lambda t: -3.0 * 4 * t * (1 - t)
+                    p0 = (A.x + (B.x - A.x) * t0 + ox, A.y + (B.y - A.y) * t0 + oy, za + (zb - za) * t0 + sag(t0))
+                    p1 = (A.x + (B.x - A.x) * t1 + ox, A.y + (B.y - A.y) * t1 + oy, za + (zb - za) * t1 + sag(t1))
+                    wires.append(color(trimesh.creation.cylinder(radius=0.04, segment=[p0, p1], sections=3), (60, 60, 60)))
+    L["Mobilier_cables"] = trimesh.util.concatenate(wires) if wires else None
+
     # --- vestiges de Néapolis
     if not ruin_zone.is_empty:
         rw, mosa = ruins(ruin_zone, rnd)
@@ -1924,7 +2198,7 @@ def _build_tile(args):
     props_ = {k: [v for v in vs if x0 <= v[0] < x0 + S and y0 <= v[1] < y0 + S] for k, vs in PROPS.items()}
     # sécurité : aucun arbre ni lampadaire sur la chaussée
     if not road_u.is_empty:
-        for k in ("palm", "ficus", "tree", "bush", "araucaria", "lamp2"):
+        for k in ("palm", "washingtonia", "phoenix", "ficus", "tree", "bush", "araucaria", "lamp2", "olive", "cypress", "panneau"):
             if props_.get(k):
                 xy_ = np.array([v[:2] for v in props_[k]])
                 ok_ = ~shapely.contains_xy(road_u, xy_[:, 0], xy_[:, 1])
@@ -2001,6 +2275,55 @@ def rues_index(W):
             for nm, g in sorted(best.items())]
 
 
+class Suivi:
+    """affichage de l'avancement : temps écoulé, tuiles par minute, temps restant, heure de fin estimée.
+    Un signe de vie s'affiche toutes les 20 s même quand rien ne bouge (chargement, première tuile),
+    et l'état est aussi écrit dans web/world/<zone>/progression.txt (lisible depuis une autre fenêtre)."""
+
+    def __init__(self, fichier):
+        import threading
+        self.t0 = time.time(); self.etape = "démarrage"; self.n = 0; self.N = 0; self.t_tuiles = None
+        self.fichier = fichier; self.last = time.time(); self.fin = False
+        threading.Thread(target=self._veille, daemon=True).start()
+
+    def hms(self, sec):
+        sec = int(sec); return f"{sec // 3600}h{sec % 3600 // 60:02d}" if sec >= 3600 else f"{sec // 60}:{sec % 60:02d}"
+
+    def ligne(self):
+        el = time.time() - self.t0
+        if self.N and self.t_tuiles is not None:
+            dt = time.time() - self.t_tuiles
+            txt = f"[{self.hms(el)}] tuiles {self.n}/{self.N} ({100 * self.n // max(1, self.N)} %)"
+            if self.n:
+                rate = self.n / max(dt, 1e-6)
+                reste = (self.N - self.n) / rate
+                txt += f" · {rate * 60:.1f}/min · reste ≈ {self.hms(reste)} · fin vers {time.strftime('%H:%M', time.localtime(time.time() + reste))}"
+            else:
+                txt += f" · première tuile en cours ({self.hms(dt)})"
+            return txt
+        return f"[{self.hms(el)}] {self.etape} …"
+
+    def etape_(self, nom):
+        self.etape = nom; self.ecrire(); print(f"[{self.hms(time.time() - self.t0)}] {nom}", flush=True)
+
+    def tuile(self, n):
+        self.n = n; self.last = time.time(); self.ecrire()
+        print("\r  " + self.ligne() + "   ", end="", flush=True)
+
+    def ecrire(self):
+        try:
+            open(self.fichier, "w", encoding="utf-8").write(self.ligne() + "\n")
+        except Exception:
+            pass
+
+    def _veille(self):
+        while not self.fin:
+            time.sleep(20)
+            if not self.fin and time.time() - self.last >= 20:
+                self.ecrire()
+                print(("\r  " if self.N else "  ") + self.ligne() + ("   " if self.N else ""), end="" if self.N else "\n", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zone", default="nabeul_city", choices=CFG["zones"])
@@ -2015,8 +2338,10 @@ def main():
     os.makedirs(os.path.join(out, "tiles"), exist_ok=True)
     cache = os.path.join(ROOT, "data", "cache", f"{a.zone}.pkl")
     os.makedirs(os.path.dirname(cache), exist_ok=True)
-    print(f"Chargement des données de {raw} …", flush=True)
+    suivi = Suivi(os.path.join(out, "progression.txt"))
+    suivi.etape_(f"Chargement des données de {raw}")
     W = load_world(raw, CFG["zones"][a.zone]["bbox"])
+    suivi.etape_("Données chargées, préparation des tuiles")
     print(f"  {len(W['buildings'])} bâtiments, {len(W['roads'])} tronçons de rue, {len(W['places'])} lieux "
           f"({time.time() - t0:.0f} s)", flush=True)
     pickle.dump(W, open(cache, "wb"), protocol=pickle.HIGHEST_PROTOCOL)
@@ -2095,6 +2420,7 @@ def main():
         else:
             jobs.append((i, j, out))
     print(f"{len(tiles)} tuiles de {S:.0f} m : {len(tiles) - len(jobs)} déjà à jour, {len(jobs)} à construire avec {a.workers} cœurs …", flush=True)
+    suivi.N = len(jobs); suivi.t_tuiles = time.time(); suivi.tuile(0)
 
     def keep(jb, r):
         meta = os.path.join(out, "tiles", f"t_{jb[0]}_{jb[1]}.meta.json")
@@ -2109,7 +2435,7 @@ def main():
             r = build_tile(jb)
             keep(jb, r)
             if r: res.append(r)
-            print(f"\r  {n}/{len(jobs)}", end="", flush=True)
+            suivi.tuile(n)
     else:
         with ProcessPoolExecutor(max_workers=a.workers, initializer=init_worker, initargs=(cache,)) as ex:
             futs = {ex.submit(build_tile, jb): jb for jb in jobs}
@@ -2120,8 +2446,9 @@ def main():
                     if r: res.append(r)
                 except Exception as e:
                     print(f"\n  [!!] une tuile a échoué : {e}", flush=True)
-                print(f"\r  {n}/{len(jobs)}", end="", flush=True)
+                suivi.tuile(n)
     print()
+    suivi.N = 0; suivi.etape_("Tuiles terminées : mini-carte et fichiers du monde")
 
     mpp = max(2.0, max(x1 - x0, y1 - y0) / 4096)
     minimap(W, os.path.join(out, "minimap.jpg"), [x0, y0, x1, y1], mpp)
@@ -2149,6 +2476,11 @@ def main():
             for m_ in sorted(W["liste_mosquees"], key=lambda m: m["nom"]):
                 f_.write(f"- {m_['nom']} — {m_['lat']}, {m_['lon']} — minaret {'exact (OSM)' if m_['minaret_exact'] else 'estimé'} — {m_['source']}\n")
         print(f"  liste des mosquées : {os.path.join(out, 'mosquees.txt')}")
+    suivi.fin = True
+    try:
+        open(os.path.join(out, "progression.txt"), "w", encoding="utf-8").write(f"terminé en {suivi.hms(time.time() - suivi.t0)}\n")
+    except Exception:
+        pass
     print(f"Monde prêt dans {out}\nÉtape suivante : python tools/serve.py puis ouvre http://localhost:8000")
 
 

@@ -1,5 +1,5 @@
 {
-  "_lisezmoi": "Nombre d'étages par quartier, pour les bâtiments dont la hauteur réelle est inconnue (99 % à Nabeul). Chaque quartier : centre [lon, lat], rayon en mètres, et poids par nombre d'étages (1 = rez-de-chaussée seul). Le premier quartier qui contient le bâtiment gagne. Hors quartier : estimation selon la surface au sol. Valeurs de départ à caler avec des vues aériennes (captures Airskycam). Les quartiers Sidi Achour, Bir Chellouf, Oued Souhil et Ennacim sont centrés sur leurs mosquées et écoles recensées par Overture ; la répartition R+1/R+2 vient d'une vue de rue de Bir Chellouf.",
+  "_lisezmoi": "Nombre d'étages par quartier, pour les bâtiments dont la hauteur réelle est inconnue (99 % à Nabeul). Chaque quartier : centre [lon, lat], rayon en mètres, et poids par nombre d'étages (1 = rez-de-chaussée seul). Le premier quartier qui contient le bâtiment gagne. Hors quartier : estimation selon la surface au sol. Valeurs de départ à caler avec des vues aériennes (captures Airskycam). Les quartiers Sidi Achour, Bir Chellouf, Oued Souhil et Ennacim sont centrés sur leurs mosquées et écoles recensées par Overture ; la répartition R+1/R+2 vient d'une vue de rue de Bir Chellouf. Panorama drone Airskycam du centre (déc. 2026) : immeubles R+3 à R+5 le long de l'avenue, quelques tours de 7-8 niveaux (tour vitrée bleue), maisons R+1/R+2 blanches et sable autour, chauffe-eau solaires sur beaucoup de terrasses, rares toits de tuiles rouges.",
   "quartiers": [
     {
       "nom": "Centre moderne (av. Habib Bourguiba)",
@@ -12,7 +12,9 @@
         "3": 2,
         "4": 3,
         "5": 3,
-        "6": 2
+        "6": 2,
+        "7": 1,
+        "8": 1
       }
     },
     {
