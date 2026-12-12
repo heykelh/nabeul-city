@@ -1523,13 +1523,13 @@ def roof_equipment(p, top, floors, rnd):
             bl.apply_translation((q_[0], q_[1] + 0.45, top + 1.15))
             pd = trimesh.creation.box(extents=(1.8, 1.0, 0.05)); pd.apply_translation((q_[0], q_[1] + 0.1, top + 0.03))
             out += [color(pn, (38, 52, 78)), color(bl, (214, 214, 210)), color(pd, (150, 150, 150))]
-    if rnd.random() < 0.4:                                           # bidons d'eau bleus
+    if rnd.random() < 0.22:                                          # bidons d'eau bleus
         for _ in range(rnd.randint(1, 3)):
             q_ = spot(0.6)
             if q_:
-                bd = trimesh.creation.cylinder(radius=0.33, height=0.9, sections=10); bd.apply_translation((q_[0], q_[1], top + 0.45))
+                bd = trimesh.creation.cylinder(radius=0.33, height=0.9, sections=6); bd.apply_translation((q_[0], q_[1], top + 0.45))
                 out.append(color(bd, (28, 78, 168)))
-    if rnd.random() < 0.3:                                           # étendoir à linge : deux poteaux en T et des fils
+    if rnd.random() < 0.14:                                          # étendoir à linge : deux poteaux en T et des fils
         q_ = spot(2.0)
         if q_:
             a_ = rnd.uniform(0, math.pi)

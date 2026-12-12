@@ -45,10 +45,10 @@ def smooth1d(v, k=3):
 def body_loft(spec, lo):
     """carrosserie : sections transversales le long de la voiture. Retourne (carrosserie, vitres)."""
     L, W = spec["L"], spec["W"]
-    NX = 22 if lo else 64
+    NX = 10 if lo else 30
     xs = np.linspace(-L / 2, L / 2, NX)
     kx = [p[0] * L / 2 for p in spec["top"]]
-    top = smooth1d(np.interp(xs, kx, [p[1] for p in spec["top"]]), 1 if lo else 5)
+    top = smooth1d(np.interp(xs, kx, [p[1] for p in spec["top"]]), 1 if lo else 3)
     belt = np.interp(xs, kx, [p[1] for p in spec["belt"]]) if isinstance(spec["belt"], list) else np.full(NX, spec["belt"])
     belt = np.minimum(belt, top - 0.02)
     glass_on = np.interp(xs, [p[0] * L / 2 for p in spec["glass"]], [p[1] for p in spec["glass"]])  # 1 = habitacle
@@ -61,7 +61,7 @@ def body_loft(spec, lo):
     endf = np.clip(1 - ((np.abs(xs) - (L / 2 - spec["round"])) / spec["round"]).clip(0) ** 2, 0.62, 1)
     hw = W / 2 * np.sqrt(endf)
     bottom = np.maximum(bottom, spec["clear"] + (1 - np.sqrt(endf)) * 0.25)
-    NS = 7 if lo else 13               # points par demi-section (bas -> toit)
+    NS = 5 if lo else 9                # points par demi-section (bas -> toit)
     secs = []
     for i in range(NX):
         b, t, bl = bottom[i], top[i], belt[i]
@@ -126,7 +126,7 @@ def body_loft(spec, lo):
 
 
 def wheel(x, y, r, w, lo, rim_c=(178, 180, 186)):
-    sec = 10 if lo else 24
+    sec = 6 if lo else 14
     t = trimesh.creation.cylinder(radius=r, height=w, sections=sec)
     t.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, (1, 0, 0)))
     t.apply_translation((x, y, r))

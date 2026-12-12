@@ -81,16 +81,16 @@ def save(name, parts):
 def palm():
     h = 7.5
     trunk = []
-    NS = 18 if not LOD[0] else 5
+    NS = 9 if not LOD[0] else 4
     for k in range(NS):                                    # stipe annelé, légèrement courbé
         z0, z1 = h * k / NS, h * (k + 1) / NS
         bend = 0.35 * (z0 / h) ** 2
         seg = trimesh.creation.cone(radius=0.3 - 0.07 * k / 18, height=(z1 - z0) * 1.6, sections=9)
-        seg = trimesh.creation.cylinder(radius=0.3 - 0.07 * k / 18, height=z1 - z0, sections=9)
+        seg = trimesh.creation.cylinder(radius=0.3 - 0.07 * k / 18, height=z1 - z0, sections=7)
         tr(seg, bend, 0, (z0 + z1) / 2)
         trunk.append(col(seg, (128, 100, 70) if k % 2 else (112, 88, 62)))
-        if not LOD[0]:
-            ring = trimesh.creation.cylinder(radius=0.33 - 0.07 * k / 18, height=0.06, sections=9)
+        if not LOD[0] and k % 2 == 0:
+            ring = trimesh.creation.cylinder(radius=0.33 - 0.07 * k / 18, height=0.06, sections=7)
             trunk.append(col(tr(ring, bend, 0, z0), (98, 76, 54)))
     top = (0.35, 0, h)
     fronds = []
@@ -99,7 +99,7 @@ def palm():
         a = 2 * math.pi * f / NF + rng.uniform(-0.15, 0.15)
         up = rng.uniform(-0.1, 0.55) if f % 2 else rng.uniform(0.25, 0.8)
         L = rng.uniform(3.4, 4.3)
-        n = 9 if not LOD[0] else 3
+        n = 6 if not LOD[0] else 3
         verts, faces = [], []
         for i in range(n + 1):
             t = i / n
@@ -293,7 +293,7 @@ def _fronds(top, NF, Lr, droop, base_col, seed, width=0.55, up_range=(-0.1, 0.8)
         a = 2 * math.pi * f / NF + g.uniform(-0.2, 0.2)
         up = g.uniform(*up_range)
         L = g.uniform(*Lr)
-        n = 9 if not LOD[0] else 3
+        n = 6 if not LOD[0] else 3
         verts, faces = [], []
         for i in range(n + 1):
             t = i / n
@@ -315,19 +315,19 @@ def _fronds(top, NF, Lr, droop, base_col, seed, width=0.55, up_range=(-0.1, 0.8)
 # ---------------------------------------------------------------- Washingtonia : très haut stipe fin, jupe de palmes sèches
 def washingtonia():
     h = 13.0
-    NS = 16 if not LOD[0] else 4
+    NS = 8 if not LOD[0] else 3
     trunk = []
     for k in range(NS):
         z0, z1 = h * k / NS, h * (k + 1) / NS
         r0 = 0.34 - 0.14 * (k / NS)
-        seg = trimesh.creation.cylinder(radius=r0, height=z1 - z0, sections=10 if not LOD[0] else 6)
+        seg = trimesh.creation.cylinder(radius=r0, height=z1 - z0, sections=8 if not LOD[0] else 5)
         tr(seg, 0.12 * (z0 / h) ** 2, 0, (z0 + z1) / 2)
         trunk.append(col(seg, (150, 128, 102) if k % 2 else (138, 116, 92)))
     top = (0.12, 0, h)
     skirt = trimesh.creation.cone(radius=0.75, height=1.8, sections=12 if not LOD[0] else 6)
     rot(skirt, math.pi, (1, 0, 0)); tr(skirt, 0.12, 0, h + 0.1)
     trunk.append(col(skirt, (150, 120, 80)))
-    fronds = _fronds(top, 18 if not LOD[0] else 9, (2.0, 2.6), 1.0, (78, 132, 64), 5, width=0.9, up_range=(0.1, 1.1))
+    fronds = _fronds(top, 14 if not LOD[0] else 8, (2.0, 2.6), 1.0, (78, 132, 64), 5, width=0.95, up_range=(0.1, 1.1))
     save("washingtonia", {"Tronc": cat(trunk), "Feuilles": cat(fronds)})
 
 
@@ -341,14 +341,14 @@ def phoenix():
         seg = trimesh.creation.cylinder(radius=0.5 + 0.05 * math.sin(k), height=z1 - z0, sections=12 if not LOD[0] else 6)
         tr(seg, 0, 0, (z0 + z1) / 2)
         trunk.append(col(seg, (124, 98, 66) if k % 2 else (108, 86, 58)))
-        if not LOD[0]:
-            for a in np.linspace(0, 2 * math.pi, 8, endpoint=False):     # bases de palmes coupées (« ananas »)
+        if not LOD[0] and k % 2 == 0:
+            for a in np.linspace(0, 2 * math.pi, 6, endpoint=False):     # bases de palmes coupées (« ananas »)
                 sc_ = trimesh.creation.box(extents=(0.18, 0.12, 0.2))
                 rot(sc_, a, (0, 0, 1)); tr(sc_, math.cos(a) * 0.52, math.sin(a) * 0.52, z0 + 0.25)
                 trunk.append(col(sc_, (98, 78, 52)))
     top = (0, 0, h)
     head = col(tr(trimesh.creation.icosphere(subdivisions=1, radius=0.38), 0, 0, h + 0.05), (92, 86, 48))
-    fronds = _fronds(top, 34 if not LOD[0] else 14, (3.6, 4.6), 2.2, (66, 112, 48), 9, width=0.6, up_range=(-0.2, 0.95))
+    fronds = _fronds(top, 22 if not LOD[0] else 10, (3.6, 4.6), 2.2, (66, 112, 48), 9, width=0.7, up_range=(-0.2, 0.95))
     save("phoenix", {"Tronc": cat(trunk + [head]), "Feuilles": cat(fronds)})
 
 
@@ -359,7 +359,7 @@ def _bar(x0, y0, z0, x1, y1, z1, t=0.022):
     return tr(m, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2)
 
 
-def _volute(cx, y, cz, r, t=0.014, n=10):
+def _volute(cx, y, cz, r, t=0.014, n=6):
     """petite volute de fer forgé (anneau de barreaux)"""
     out = []
     for k in range(n):
@@ -370,6 +370,10 @@ def _volute(cx, y, cz, r, t=0.014, n=10):
 
 def balcon_fer():
     W_, D_ = 3.0, 0.85
+    if LOD[0]:                                          # version lointaine : dalle + garde-corps plein (12 triangles chacun)
+        slab = col(tr(trimesh.creation.box(extents=(W_, D_, 0.14)), 0, D_ / 2, -0.05), (226, 222, 212))
+        rail = tr(trimesh.creation.box(extents=(W_, 0.03, 1.0)), 0, D_ - 0.03, 0.5)
+        save("balcon_fer", {"Details": slab, "Fer": col(rail, (255, 255, 255))}); return
     slab = col(tr(trimesh.creation.box(extents=(W_, D_, 0.14)), 0, D_ / 2, -0.05), (226, 222, 212))
     nez = col(tr(trimesh.creation.box(extents=(W_ + 0.06, 0.06, 0.06)), 0, D_ + 0.01, -0.1), (210, 206, 196))
     fer = [_bar(-W_ / 2, D_ - 0.03, 0.02, W_ / 2, D_ - 0.03, 0.06, 0.04),            # lisse basse
@@ -400,7 +404,7 @@ def eucalyptus():
         tr(br, math.cos(a) * L * 0.25, math.sin(a) * L * 0.25, 5.0 + L * 0.45); trunk.append(col(br, (184, 172, 148)))
         for j in range(3 if not LOD[0] else 1):
             r_ = g.uniform(2.0, 3.0)
-            bl = trimesh.creation.icosphere(subdivisions=2 if not LOD[0] else 1, radius=r_)
+            bl = trimesh.creation.icosphere(subdivisions=1, radius=r_)
             bl.vertices *= [1.0, 1.0, 0.8]
             tr(bl, math.cos(a) * g.uniform(2.5, 4.5) + g.uniform(-1, 1), math.sin(a) * g.uniform(2.5, 4.5) + g.uniform(-1, 1), g.uniform(9.5, 13.5))
             leaves.append(shade_leaves(bl, (88, 120, 70), 16, k * 7 + j))
@@ -410,6 +414,8 @@ def eucalyptus():
 def garde_corps():
     """garde-corps seul (3 m) en fer forgé à cœurs et volutes, pour les balcons filants faits sur mesure"""
     W_ = 3.0
+    if LOD[0]:
+        save("garde_corps", {"Fer": col(tr(trimesh.creation.box(extents=(W_, 0.03, 1.05)), 0, 0, 0.52), (255, 255, 255))}); return
     fer = [_bar(-W_ / 2, 0, 0.0, W_ / 2, 0, 0.05, 0.045), _bar(-W_ / 2, 0, 1.0, W_ / 2, 0, 1.05, 0.055),
            _bar(-W_ / 2, 0, 0.2, W_ / 2, 0, 0.23, 0.03), _bar(-W_ / 2, 0, 0.82, W_ / 2, 0, 0.85, 0.03)]
     for xx in np.arange(-W_ / 2, W_ / 2 + 0.01, 0.75):
@@ -427,6 +433,9 @@ def garde_corps():
 def balcon_blanc():
     """balcon à balustres blancs, style des résidences et hôtels de Hammamet / Yasmine"""
     W_, D_ = 3.0, 0.95
+    if LOD[0]:
+        save("balcon_blanc", {"Details": col(cat([tr(trimesh.creation.box(extents=(W_, D_, 0.16)), 0, D_ / 2, -0.06),
+                                                  tr(trimesh.creation.box(extents=(W_, 0.12, 1.0)), 0, D_ - 0.07, 0.5)]), (240, 238, 232))}); return
     parts = [tr(trimesh.creation.box(extents=(W_, D_, 0.16)), 0, D_ / 2, -0.06),
              tr(trimesh.creation.box(extents=(W_ + 0.04, 0.14, 0.08)), 0, D_ - 0.07, 0.95),
              tr(trimesh.creation.box(extents=(W_, 0.16, 0.08)), 0, D_ - 0.08, 0.06)]
@@ -442,6 +451,10 @@ def balcon_blanc():
 def grille_fer():
     """grille de fenêtre en fer forgé : cadre, barreaux, volutes en haut et au milieu (1,15 x 1,45 m)"""
     W_, Hh, y = 1.15, 1.45, 0.07
+    if LOD[0]:
+        save("grille_fer", {"Fer": col(cat([_bar(-W_ / 2, y, 0, W_ / 2, y, 0.03, 0.035), _bar(-W_ / 2, y, Hh - 0.03, W_ / 2, y, Hh, 0.035),
+             _bar(-W_ / 2, y, 0, -W_ / 2 + 0.03, y, Hh, 0.035), _bar(W_ / 2 - 0.03, y, 0, W_ / 2, y, Hh, 0.035),
+             _bar(-0.2, y, 0, -0.2, y, Hh, 0.03), _bar(0.2, y, 0, 0.2, y, Hh, 0.03)]), (255, 255, 255))}); return
     fer = [_bar(-W_ / 2, y, 0, W_ / 2, y, 0.03, 0.035), _bar(-W_ / 2, y, Hh - 0.03, W_ / 2, y, Hh, 0.035),
            _bar(-W_ / 2, y, 0, -W_ / 2 + 0.03, y, Hh, 0.035), _bar(W_ / 2 - 0.03, y, 0, W_ / 2, y, Hh, 0.035),
            _bar(-W_ / 2, y, Hh * 0.5, W_ / 2, y, Hh * 0.5 + 0.025, 0.03)]
@@ -462,6 +475,9 @@ def grille_fer():
 def grille_simple():
     """grille à barreaux droits (rez-de-chaussée, médina, maisons modestes)"""
     W_, Hh, y = 1.1, 1.4, 0.06
+    if LOD[0]:
+        save("grille_simple", {"Fer": col(cat([_bar(-W_ / 2, y, 0, W_ / 2, y, 0.03, 0.03), _bar(-W_ / 2, y, Hh - 0.03, W_ / 2, y, Hh, 0.03),
+             _bar(-0.3, y, 0, -0.3, y, Hh, 0.025), _bar(0.0, y, 0, 0.0, y, Hh, 0.025), _bar(0.3, y, 0, 0.3, y, Hh, 0.025)]), (255, 255, 255))}); return
     fer = [_bar(-W_ / 2, y, 0, W_ / 2, y, 0.03, 0.03), _bar(-W_ / 2, y, Hh - 0.03, W_ / 2, y, Hh, 0.03),
            _bar(-W_ / 2, y, 0.45, W_ / 2, y, 0.47, 0.025), _bar(-W_ / 2, y, 0.95, W_ / 2, y, 0.97, 0.025)]
     for xx in np.arange(-W_ / 2 + 0.03, W_ / 2, 0.11 if not LOD[0] else 0.27):

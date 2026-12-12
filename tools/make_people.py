@@ -628,7 +628,8 @@ def main():
         import subprocess
         for spec in PEOPLE:
             f = os.path.join(OUT, spec[0] + ".glb")
-            subprocess.run([gp, "-i", f, "-o", f + ".tmp.glb", "-cc", "-kn", "-km"], check=False, capture_output=True)
+            # -si 0.35 : maillages simplifiés à environ 35 % (bien plus fluide sur une carte graphique Intel)
+            subprocess.run([gp, "-i", f, "-o", f + ".tmp.glb", "-cc", "-kn", "-km", "-si", "0.35"], check=False, capture_output=True)
             if os.path.exists(f + ".tmp.glb"):
                 os.replace(f + ".tmp.glb", f)
         print("  compressés avec gltfpack")
